@@ -8,7 +8,7 @@ With the dependencies available to ASDF (for example, through Quicklisp), load t
 
 #+begin_src lisp
 (require :asdf)
-(asdf:load-asd #P"/path/to/slurmrest/cl-slurm-rest.asd")
+(asdf:load-asd #P"/path/to/slurmrest/cl-slurm-rest/cl-slurm-rest.asd")
 (asdf:load-system "cl-slurm-rest")
 #+end_src
 
@@ -40,7 +40,7 @@ Load ~cl-slurm-rest/workflows~ to select an explicit authentication profile. For
 
 (defparameter *gateway*
   (slurm-workflows:make-session
-   :base-url "https://gateway.example:8443"
+   :base-url "https://gateway.example"
    :auth :gateway-mtls
    :ca-file #P"/path/to/ca.crt"
    :certificate-file #P"/path/to/client.crt"
@@ -50,7 +50,7 @@ Load ~cl-slurm-rest/workflows~ to select an explicit authentication profile. For
                           :response-mode :raw)
 #+end_src
 
-Use site-provisioned PEM certificate and unencrypted key files. Omit ~:ca-file~ to use the transport's default trust store. The gateway profile verifies the server certificate and hostname and sends no Slurm authentication headers. Bodyless gateway GETs require ~curl~ on ~PATH~ with a TLS backend that supports PEM client certificates. The site gateway rejects ~Content-Length: 0~ on these requests, which Dexador sends by default. Use ~:response-mode :raw~ for gateways that return compact JSON rather than native Slurm response models.
+Use a PEM certificate and an unencrypted key file. Omit ~:ca-file~ to use the transport's default trust store. The gateway profile verifies the server certificate and hostname and sends no Slurm authentication headers. For bodyless gateway GETs, install ~curl~ on ~PATH~ with a TLS backend that supports PEM client certificates. The client omits ~Content-Length~ on these requests for compatibility with gateways that reject a zero value. Use ~:response-mode :raw~ for gateways that return compact JSON rather than native Slurm response models.
 
 For ~:auth :direct-jwt~, supply exactly one of ~:jwt~ and ~:token-provider~. The provider is a zero-argument function that returns one token per request and may cache or renew it. The default ~:jwt-scheme :slurm~ accepts ~:user-name~. Use ~:jwt-scheme :bearer~ for HTTP Bearer auth. HTTPS is required unless you explicitly enable ~:allow-loopback-http~ with a literal loopback address for a trusted tunnel. Use ~:auth :none~ when the client needs no credentials.
 
@@ -144,6 +144,79 @@ Read one S-expression on stdout by default. Put ~--raw~ (JSON) or ~--human-reada
 - ~clusters.summary~ reports registrations by default. Lisp callers may supply ~:controller-sessions~, a hash table of registered names to caller-verified controller sessions, for independent controller pings. Federation flags are not named memberships. Capacity and workload are not inferred from registrations.
 - Resource availability and reservation overlaps are estimates from observed records, not scheduler predictions. Job-derived accounting metrics group by recorded job start and exclude incomplete measurements rather than treating them as zero or substituting database rollups.
 
+* Autolith Lode
+
+Use the ~slurm~ Lode with Autolith 0.78.0. The CLI and Lode share the wrapper registry, JSON argument decoder and session construction. The 15 tools cover 165 operations (105 read, 27 write, 33 admin), subject to the v0.0.44 limits above.
+
+** Install from this checkout
+
+In your global Autolith ~init.lisp~, register the client ASD before declaring the Lode. Substitute the absolute path to this checkout in both forms. Keep the trailing slash on the source directory.
+
+#+begin_src lisp
+(in-package :autolith)
+(asdf:load-asd #P"/path/to/slurmrest/cl-slurm-rest/cl-slurm-rest.asd")
+(declare-lode :system "slurm" :source '(:file "/path/to/slurmrest/cl-slurm-rest/"))
+#+end_src
+
+Restart Autolith and enter ~(slurm-status)~ to check the configuration offline. For a previously disabled installation, call ~lode.activate~ with ~system~ set to ~slurm~. Use ~lode.deactivate~ to disable it across restarts.
+
+** Configure connections
+
+Optionally put one data-only property list in ~slurm.sexp~ beside your global ~init.lisp~ (normally ~$XDG_CONFIG_HOME/autolith/~ or ~$HOME/.config/autolith/~ on Linux). For example:
+
+#+begin_src lisp
+(:mode :read :profile :east :output :human-readable :max-bytes 4096
+ :profiles
+ ((:east :base-url "https://east.example"
+         :auth :gateway-mtls :ping-format :gateway-compact
+         :certificate-file "/path/to/client.crt" :key-file "/path/to/client.key")
+  (:west :base-url "https://west.example" :auth :direct-jwt :jwt-scheme :slurm)))
+#+end_src
+
+Supply ~:profile~ and ~:profiles~ together. Choose a unique keyword for each connection and name one as the default. Reserve ~:environment~ and ~:reset~. Omit both settings or the entire file to use the CLI environment as the sole profile, ~environment~. Supply complete named connections, including a base URL without a Slurm route or API version.
+
+- For ~:gateway-mtls~ (default), supply HTTPS and both PEM file paths. For HTTPS, optionally specify ~:ca-file~ to override system trust.
+- For ~:direct-jwt~, set ~SLURM_JWT~ in Autolith's environment. The client reads it per request. Use ~:jwt-scheme :slurm~ with optional ~:user-name~, or ~:jwt-scheme :bearer~. Use HTTPS or explicitly allow a trusted literal loopback HTTP tunnel with ~:allow-loopback-http t~.
+- Select ~:auth :none~ explicitly for an endpoint that needs no client credentials. Keep tokens and private key contents out of settings and tool calls.
+- Set positive ~:connect-timeout~ and ~:read-timeout~ values in seconds (defaults 10 and 30). Use ~:ping-format :gateway-compact~ for a top-level ~responding~ field or ~:native~ (default) for native Slurm replies. This applies to ~system.ping~, ~health~, ~version~ and ~capabilities~ when you omit ~format~.
+
+** Conversation commands and delegation
+
+| Command | Use |
+|---------+-----|
+| ~(slurm-status)~ | Inspect effective settings, defaults and available profiles offline. |
+| ~(slurm-mode)~ | Inspect intent. Set it with ~(slurm-mode :read)~, ~:write~ or ~:admin~. |
+| ~(slurm-profile)~ | Inspect the target. Select it with ~(slurm-profile :east)~. |
+| ~(slurm-reload)~ | Validate and replace settings for all conversations. On failure, keep the last valid settings. |
+
+Use ~:reset~ with either selector to follow the configured default. Reselect a removed profile before executing. Overrides are local to the conversation and last until reset, Lode deactivation or restart. Each request includes a short line such as ~Slurm: profile=east mode=read (inspection)~ when Slurm is available.
+
+Mode describes intent. Choose ~:read~ (default) for inspection, ~:write~ for routine changes and ~:admin~ for administration. All operation classes are available in every mode. Check consent separately. Access depends on the authenticated user's gateway and Slurm permissions. The ~--allow-admin~ confirmation is CLI-only.
+
+For delegation, read or set the same values from Lisp using conversation IDs. At the child's first request, it inherits a snapshot of the parent's effective settings, except for explicit child overrides. Later changes are independent. Autolith 0.78.0 has no child-removal hook, so deleted child entries are reclaimed at the next child admission.
+
+#+begin_src lisp
+(slurm-lode:conversation-settings parent-id)  ; e.g. (:mode :admin :profile :east)
+(slurm-lode:set-conversation-settings child-id :mode :read)
+(slurm-lode:conversation-settings child-id :parent-id parent-id)
+#+end_src
+
+** Tool calls
+
+Choose ~slurm.jobs~, ~slurm.nodes~, ~slurm.partitions~, ~slurm.reservations~, ~slurm.resources~, ~slurm.users~, ~slurm.accounts~, ~slurm.associations~, ~slurm.qos~, ~slurm.fairshare~, ~slurm.wckeys~, ~slurm.accounting~, ~slurm.clusters~, ~slurm.instances~ or ~slurm.system~. Use hyphens or underscores in operation names.
+
+#+begin_example
+slurm.jobs   {"operation":"get","help":true}
+slurm.jobs   {"operation":"get","profile":"east","args":"{\"ids\":[\"1234_2\"],\"source\":\"combined\"}"}
+slurm.system {"operation":"health","profile":"east","output":"sexp"}
+slurm.nodes  {"operation":"list","profile":"west","max-bytes":2048}
+#+end_example
+
+Use ~help=true~ to inspect a signature, defaults and choices offline. For execution, pass the profile name from context explicitly, including ~environment~ when applicable. Autolith 0.78.0 passes only the arguments to the handler, without a conversation ID. Supply ~args~ as a JSON object encoded in a string (default ~{}~). Use the exact keys in help. Lisp-only arguments such as ~controller-sessions~ require the library API.
+
+Default output is ~human-readable~ Markdown (4096 UTF-8 bytes). Set ~max-bytes~ to at least 512 for Markdown only. For full JSON use ~raw~. For a versioned snapshot suitable for offline ~slurm-wrapper:render-result~, use ~sexp~. When Autolith shortens results over 8,000 characters, read the complete document at the supplied ~context:~ URI.
+
+Check execution status and individual outcomes even when tool delivery succeeds. On a rendering failure, check the reported execution status. Never repeat a mutation to recover output or resolve uncertainty.
 * Operations and models
 
 One exported function corresponds to each ~operationId~, with hyphens in place of underscores. See [[file:api.lisp][api.lisp]] for the generated index. Each function takes a client, positional path arguments, and endpoint-specific query keywords. Query keyword names normalize underscores, spaces, and slashes to hyphens. On the wire, both the names and the values are encoded using their original spelling and case.
@@ -181,3 +254,12 @@ For tests or a different HTTP implementation, supply ~:transport~ to ~make-clien
 #+end_src
 
 The client tests compare the generated definitions with the checked-in API and exercise all routes. The session tests cover authentication profiles and use OpenSSL 3.5+, curl, and threaded SBCL for a TLS 1.3 loopback fixture with disposable certificates. The wrapper and CLI tests use injected transports; they do not contact a cluster.
+
+For the separate Lode integration suite, use a disposable Autolith 0.78.0 session with the Lode active. Register the test ASD and run the suite in that Lisp image:
+
+#+begin_src lisp
+(asdf:load-asd (asdf:system-relative-pathname "slurm" "slurm-lode-tests.asd"))
+(asdf:test-system "slurm-lode-tests")
+#+end_src
+
+The suite checks generated bindings, request context, delegation, profile routing, reload and output handling with injected transports. The Lode manifest is separate because Autolith 0.78.0 preflight accepts only a single restricted system definition.
