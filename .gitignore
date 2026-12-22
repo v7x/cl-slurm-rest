@@ -1,1 +1,39 @@
+# Private project notes, host initialization and site-specific settings
 .agent-docs/
+.autolith/
+.local/
+cluster-local/
+*.local.*
+.env
+.env.*
+!.env.example
+.envrc
+slurm.conf
+slurmdbd.conf
+slurm*.conf.d/
+
+# Gateway credentials and TLS material
+secrets/
+credentials/
+certs/
+*.key
+*.pem
+*.crt
+*.cer
+*.csr
+*.p12
+*.pfx
+*.jwt
+*.token
+*.jwk
+*.jwks
+
+# Live exports and diagnostics. Keep the pinned generator schema in Git.
+openapi*.json
+!/cl-slurm-rest/openapi.json
+snapshots/
+captures/
+*.log
+slurm-*.out
+slurm-*.err
+*.core
