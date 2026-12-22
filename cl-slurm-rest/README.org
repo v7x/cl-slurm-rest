@@ -1,0 +1,183 @@
+#+title: cl-slurm-rest
+
+A Common Lisp client for Slurm REST ~v0.0.44~, tested on SBCL. The generated API contains all 66 operations and 166 named component schemas in [[file:openapi.json][openapi.json]]. The library uses Dexador, QURI, and YASON.
+
+* Load and use
+
+With the dependencies available to ASDF (for example, through Quicklisp), load the system from this checkout:
+
+#+begin_src lisp
+(require :asdf)
+(asdf:load-asd #P"/path/to/slurmrest/cl-slurm-rest.asd")
+(asdf:load-system "cl-slurm-rest")
+#+end_src
+
+#+begin_src lisp
+(defparameter *slurm*
+  (slurm:make-client :base-url "http://127.0.0.1:6820"
+                     :user-name (uiop:getenv "SLURM_USER")
+                     :user-token (uiop:getenv "SLURM_JWT")))
+
+(multiple-value-bind (response status headers)
+    (slurm:slurm-v0044-get-ping *slurm*)
+  (declare (ignore status headers))
+  (loop for ping across (slurm:model-field response :pings)
+        collect (list (slurm:model-field ping :hostname)
+                      (eq slurm:json-true (slurm:model-field ping :responding)))))
+
+(slurm:slurm-v0044-get-job *slurm* "1234_2" :flags "SHOW_DETAIL")
+(slurm:slurmdb-v0044-get-job *slurm* 1234)
+#+end_src
+
+Pass ~:user-token~ with an optional ~:user-name~ for Slurm headers, or ~:bearer-token~ for ~Authorization: Bearer …~. Pass no credentials when an upstream layer handles authentication. Use an HTTPS base URL or a trusted local tunnel for JWTs. The base URL can include a gateway prefix but should omit the API version and route.
+
+* Authenticated sessions
+
+Load ~cl-slurm-rest/workflows~ to select an explicit authentication profile. For a gateway that manages Slurm JWTs server-side, configure the client with TLS files:
+
+#+begin_src lisp
+(asdf:load-system "cl-slurm-rest/workflows")
+
+(defparameter *gateway*
+  (slurm-workflows:make-session
+   :base-url "https://gateway.example:8443"
+   :auth :gateway-mtls
+   :ca-file #P"/path/to/ca.crt"
+   :certificate-file #P"/path/to/client.crt"
+   :key-file #P"/path/to/client.key"))
+
+(slurm:slurm-v0044-get-ping (slurm-workflows:session-client *gateway*)
+                          :response-mode :raw)
+#+end_src
+
+Use site-provisioned PEM certificate and unencrypted key files. Omit ~:ca-file~ to use the transport's default trust store. The gateway profile verifies the server certificate and hostname and sends no Slurm authentication headers. Bodyless gateway GETs require ~curl~ on ~PATH~ with a TLS backend that supports PEM client certificates. The site gateway rejects ~Content-Length: 0~ on these requests, which Dexador sends by default. Use ~:response-mode :raw~ for gateways that return compact JSON rather than native Slurm response models.
+
+For ~:auth :direct-jwt~, supply exactly one of ~:jwt~ and ~:token-provider~. The provider is a zero-argument function that returns one token per request and may cache or renew it. The default ~:jwt-scheme :slurm~ accepts ~:user-name~. Use ~:jwt-scheme :bearer~ for HTTP Bearer auth. HTTPS is required unless you explicitly enable ~:allow-loopback-http~ with a literal loopback address for a trusted tunnel. Use ~:auth :none~ when the client needs no credentials.
+
+Use ~:connect-timeout~ and ~:read-timeout~ to configure session timeouts. For curl GETs the first limits connection setup and their sum limits the entire transfer. A failed or empty token-provider result signals ~slurm:credential-error~ before sending a request. TLS setup or verification failures signal ~slurm:tls-error~ when the backend identifies them as such. A TLS alert during a curl read can instead surface as a generic ~slurm:transport-error~.
+
+* Domain wrapper
+
+Load ~cl-slurm-rest/wrapper~ to work with named domain operations rather than REST routes. The library and CLI use the same registry of ~read~, ~write~, and ~admin~ operations. The class describes the effect of the operation, not the permission Slurm requires.
+
+#+begin_src lisp
+(asdf:load-system "cl-slurm-rest/wrapper")
+
+;; Reuse a session from above, or create one with SLURM-WRAPPER:MAKE-SESSION.
+(slurm-wrapper:jobs-list *gateway* :source :live :user "alice")
+(slurm-wrapper:invoke *gateway* :jobs :list :source :live :user "alice")
+
+;; Run once. Inspect the complete result locally and render it offline.
+(let* ((snapshot (slurm-wrapper:jobs-summary *gateway* :by :state))
+       (summary (getf snapshot :result)))
+  (values (slurm-wrapper:sexp-field summary "total")
+          (slurm-wrapper:render-result snapshot :output :human-readable :max-bytes 2048)
+          (slurm-wrapper:render-result snapshot :output :raw)))
+
+;; Request the native two-value API explicitly.
+(multiple-value-bind (results observations)
+    (slurm-wrapper:jobs-get *gateway* :ids #("1234_2") :source :combined :output :native)
+  (values (slurm-wrapper:json-value results) observations))
+
+(slurm-wrapper:operations :class :admin)
+#+end_src
+
+~find-operation~ and ~operations~ return descriptors with ~operation-domain~, ~operation-name~, ~operation-class~, and ~operation-arguments~. ~invoke~ accepts the listed keywords, including for any positional arguments of the named Lisp function. For request objects, use ~slurm:json-object~ with wire-format string keys and arrays as vectors. Use ~slurm:json-true~ and ~slurm:json-false~ for booleans inside request objects.
+
+** Output and migration
+
+*The default changed.* Named operations and ~invoke~ now return one S-expression as Lisp data (~:output :sexp~). Use ~:output :native~ for previous library callers and ~--raw~ for previous CLI JSON pipelines.
+
+- The snapshot is a property list with ~:version~ (1), ~:operation~, ~:status~ (~:ok~, ~:partial~ or ~:failed~), ~:result~ and ~:observations~. Objects are ~(:object ("exact_key" value) ...)~ with sorted keys. Use ~sexp-field~ for the value and presence flag. Arrays are vectors. JSON literals are ~:true~, ~:false~ and ~:null~. Batch outcomes include ~item~, ~ok~, and ~value~ or ~error~. Use ~write-sexp~ for a complete readable form and newline.
+- ~:output :raw~ returns a JSON string. This is the full wrapper answer, including any computed fields and observations. For a single HTTP response body, use the generated client's ~:response-mode :raw~.
+- ~:output :human-readable~ returns Markdown. Specify ~:max-bytes~ only in this mode (UTF-8, default 4096, minimum 512, including the final newline). Errors and unavailable resources take priority. Equivalent rows share fields and node names can be compressed into ranges. Use the complete data for automation. The report budget limits display, not REST retrieval.
+- Reuse ~render-result~ on a saved version-1 snapshot without repeating the operation. A saved snapshot cannot reconstruct native conditions. ~output-error~ indicates conversion failed after execution. Check ~execution-status~ before deciding how to reconcile the operation.
+
+If a group is too large, the report can show a sample ID with the number of IDs omitted. For a narrower read, use a filter such as ~nodes list --args '{"partition":"gpu"}'~. For a completed write, inspect the saved snapshot or increase its rendering budget instead of repeating the write.
+
+*** Example: 10,000 synthetic nodes
+
+#+begin_example
+### nodes.list · OK
+10000 observed · flags: 1 `DRAIN`, 9999 `IDLE`
+- `DRAIN` (1): `gpu0037` · reason: `ECC errors` · cpus: 64
+- `IDLE` (9999): `gpu[0000-0036,0038-9999]` · cpus: 64
+#+end_example
+
+One offline SBCL run with the ~sample-nodes~ fixture, excluding fixture creation and transport. Each cell gives UTF-8 bytes, elapsed milliseconds and approximate incremental peak Lisp heap in MB during rendering. The S-expression measurement includes printing. JSON measures the returned string before the CLI newline.
+
+| Fixture                 | S-expression               | Raw JSON                    | Markdown                  |
+|-------------------------+----------------------------+-----------------------------+---------------------------|
+| One drain               | 750,089 B / 9 ms / 8.9 MB  | 580,012 B / 19 ms / 17.1 MB | 186 B / 67 ms / 39.5 MB   |
+| 10,000 distinct reasons | 818,968 B / 10 ms / 9.2 MB | 648,891 B / 19 ms / 17.3 MB | 4,076 B / 86 ms / 54.4 MB |
+
+With distinct reasons the report showed 72 groups and explicitly counted 9,928 omitted. Grouping costs more local time and memory in exchange for much less text.
+
+*** Native mode
+
+The primary result may be a model, a vector, or a string-keyed hash table. Batch reads and mutations preserve errors per item as ~outcome~ objects; use ~outcome-item~, ~outcome-value~, and ~outcome-error~. Combined reads keep live and accounting results separate (there is no fallback between them). ~failed-result-p~ detects any failed outcome and ~partial-result-p~ detects mixed success and failure, including nested outcomes. Unbatched failures signal conditions directly. ~json-value~ converts structured results to JSON data, with outcomes represented by ~item~, ~ok~, and either ~value~ or ~error~.
+
+The second value is a vector of successful request observations with Unix-second ~timestamp~, HTTP ~status~, and Slurm ~warnings~ when available. Failed subrequests retain their typed conditions in the result; Slurm API errors carry the server's errors and warnings. Composites are not atomic, and failed writes are not retried automatically. Raw model fields retain their native units and Slurm's set/unlimited markers.
+
+** Command line
+
+Use SBCL with the same ASDF dependencies as the library. From the repository root:
+
+#+begin_src sh
+sh cl-slurm-rest/slurm --help
+sh cl-slurm-rest/slurm operations list --class read
+sh cl-slurm-rest/slurm --raw jobs get --args '{"ids":["1234_2"],"source":"combined"}'
+sh cl-slurm-rest/slurm --human-readable nodes list
+sh cl-slurm-rest/slurm --human-readable --max-bytes 2048 system health --args '{"format":"gateway-compact"}'
+#+end_src
+
+For requests, set ~SLURM_BASE_URL~ to the REST base URL (optionally including a gateway prefix, but no route or version). Set ~SLURM_AUTH~ to ~gateway-mtls~ (default), ~direct-jwt~, or ~none~. For mTLS set ~SLURM_CERT_FILE~ and ~SLURM_KEY_FILE~. For direct JWT supply ~SLURM_JWT~ in the environment. ~SLURM_JWT_SCHEME~ is ~slurm~ (default) or ~bearer~. ~SLURM_USER~ is optional for the ~slurm~ scheme. For either HTTPS profile, use ~SLURM_CA_FILE~ to override the default trust store. The library also accepts a JWT provider function and explicit trusted loopback HTTP for direct JWT.
+
+Omit ~--args~ for operations with no arguments. Otherwise supply one JSON object using the keys from ~operations list~. Put ~--allow-admin~ before the domain to confirm an administrative operation, for example ~sh cl-slurm-rest/slurm --allow-admin system reconfigure~. This flag does not grant Slurm privileges, and destructive operations that select targets still require explicit scope. Ordinary job cancellation resolves criteria before writing and caps the selection at 20 jobs.
+
+Read one S-expression on stdout by default. Put ~--raw~ (JSON) or ~--human-readable~ (Markdown) before the domain, including for ~operations list~. The raw JSON value is wrapped as ~{"result": ..., "observations": [...]}~ when observations are available. Diagnostics go to stderr. Exit status: ~0~ success, ~1~ operation failure, ~2~ invalid command, argument or session configuration, ~3~ partial failure. A successful health query can report a service as down. Check the returned states as well as the exit status.
+
+** v0.0.44 limits
+
+- ~nodes.force_power_down~, ~wckeys.update~, and ~associations.effective_limits~ report ~unsupported-operation~. The pinned API lacks a forced transition, a documented safe update, and sufficient effective-limit provenance, respectively. Use ~associations.limits~ to inspect configured limits. Partition mutations, job requeue, and other later-version features are not implemented.
+- ~system.capabilities~ reports metadata and the routes advertised by the server's [[https://slurm.schedmd.com/rest_clients.html][OpenAPI discovery document]]. Advertisement is not evidence of authorization. A gateway can block discovery independently of the Slurm routes. Select ~gateway-compact~ explicitly for pings through a gateway that returns a top-level ~responding~ field instead of native ~pings~.
+- ~clusters.summary~ reports registrations by default. Lisp callers may supply ~:controller-sessions~, a hash table of registered names to caller-verified controller sessions, for independent controller pings. Federation flags are not named memberships. Capacity and workload are not inferred from registrations.
+- Resource availability and reservation overlaps are estimates from observed records, not scheduler predictions. Job-derived accounting metrics group by recorded job start and exclude incomplete measurements rather than treating them as zero or substituting database rollups.
+
+* Operations and models
+
+One exported function corresponds to each ~operationId~, with hyphens in place of underscores. See [[file:api.lisp][api.lisp]] for the generated index. Each function takes a client, positional path arguments, and endpoint-specific query keywords. Query keyword names normalize underscores, spaces, and slashes to hyphens. On the wire, both the names and the values are encoded using their original spelling and case.
+
+Pass ~:body~ for operations that accept request JSON. Use a generated constructor or a hash table with string keys. For example, construct a job submission payload as follows:
+
+#+begin_src lisp
+(slurm:make-v0044-job-submit-req
+ :script (format nil "#!/bin/sh~%echo hello~%")
+ :job (slurm:make-v0044-job-desc-msg :name "example" :environment #("PATH=/usr/bin:/bin")))
+#+end_src
+
+Object schemas have generated classes and ~make-v0044-*~ constructors. Fields use exact JSON string keys or normalized keywords, e.g. ~"job_id"~ or ~:job-id~. ~model-field~ is setf-able and returns a second value that distinguishes an absent key from null. Arrays are vectors, including ~#()~ for an empty array. ~slurm:json-true~, ~slurm:json-false~, and ~slurm:json-null~ distinguish JSON literals. Use ~slurm:json-object~ for hash tables or inline objects. ~model-to-json~ and ~model-from-json~ work independently of HTTP.
+
+Every endpoint returns three values: data, HTTP status, and response headers. ~:response-mode :raw~ returns buffered JSON text. ~:response-mode :stream~ returns an octet stream that the caller must close. The curl transport buffers the response before returning the stream. Both modes leave Slurm envelope inspection to the caller. Optional keywords ~:request-timeout~ (seconds) and ~:headers~ (an alist of string pairs) apply per call. The default transports do not follow redirects or retry requests.
+
+Handle ~slurm:transport-error~ for connection failures, ~slurm:http-error~ for unsuccessful HTTP status (~slurm:authentication-error~ for 401 and ~slurm:authorization-error~ for 403), ~slurm:api-error~ for nonempty Slurm ~errors~ in a successful HTTP response, and ~slurm:response-error~ for unreadable JSON or a mismatched response shape.
+
+For tests or a different HTTP implementation, supply ~:transport~ to ~make-client~. It takes ~(method url headers json-text-or-nil connect-timeout read-timeout response-mode)~ and returns body, integer status, and response headers as multiple values.
+
+* Test and regenerate
+
+#+begin_src lisp
+(asdf:test-system "cl-slurm-rest")
+(asdf:test-system "cl-slurm-rest/workflows")
+(asdf:test-system "cl-slurm-rest/wrapper")
+(asdf:test-system "cl-slurm-rest/wrapper/cli")
+
+(asdf:load-system "cl-slurm-rest/generator")
+(let ((source (with-output-to-string (stream)
+                (cl-slurm-rest/generator:generate-client :stream stream))))
+  (with-open-file (out (asdf:system-relative-pathname "cl-slurm-rest" "api.lisp")
+                       :direction :output :if-exists :supersede :external-format :utf-8)
+    (write-string source out)))
+#+end_src
+
+The client tests compare the generated definitions with the checked-in API and exercise all routes. The session tests cover authentication profiles and use OpenSSL 3.5+, curl, and threaded SBCL for a TLS 1.3 loopback fixture with disposable certificates. The wrapper and CLI tests use injected transports; they do not contact a cluster.

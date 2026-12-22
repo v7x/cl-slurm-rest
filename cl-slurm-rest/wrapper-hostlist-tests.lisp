@@ -1,0 +1,41 @@
+(in-package #:slurm-wrapper)
+
+(defun check-hostlist-fixture (names &optional expected)
+  ;; Expand only these small, local fixtures using the inventory grammar.
+  (let* ((text (collect-hostlist names))
+         (parsed (inventory-host-alternatives text))
+         (remaining (length names))
+         (expanded nil))
+    (when expected (assert (string= expected text)))
+    (assert (string= text (collect-hostlist (reverse names))))
+    (dolist (name names) (assert (inventory-host-match-p name parsed)))
+    (labels ((walk (prefix parts)
+               (flet ((step-with (s) (walk (concatenate 'string prefix s) (cdr parts))))
+                 (cond ((null parts) (assert (plusp remaining)) (decf remaining)
+                        (push prefix expanded))
+                       ((stringp (car parts)) (step-with (car parts)))
+                       (t (dolist (option (car parts))
+                            (if (stringp option) (step-with option)
+                                (destructuring-bind (lo hi width) option
+                                  (loop for i from lo to hi do
+                                    (step-with (format nil "~V,'0D" (or width 1) i)))))))))))
+      (dolist (parts parsed) (walk "" parts)))
+    (assert (equal (sort (copy-list names) #'string<) (sort expanded #'string<)))))
+
+(defun run-hostlist-tests ()
+  (check-hostlist-fixture '("gpu10" "gpu01" "gpu03" "gpu02" "gpu09") "gpu[01-03,09-10]")
+  (check-hostlist-fixture '("n01" "n1") "n1,n01")
+  (check-hostlist-fixture '("gpu9" "gpu10" "gpu11") "gpu[9-11]")
+  (check-hostlist-fixture '("rack2a" "rack1a" "rack1a" "rack2a" "rack1b" "rack01a"))
+  (check-hostlist-fixture '("r1n1" "r2n1" "r1n2") "r1n[1-2],r2n1")
+  (check-hostlist-fixture '("r1n1" "r2n1" "r1n2" "r2n2") "r[1-2]n[1-2]")
+  (check-hostlist-fixture '("node098" "node099" "node100" "node101" "node0102"))
+  (check-hostlist-fixture '("login" "login" "login2a" "login11a" "login10a"))
+  (let ((grid '("r1n1" "r1n2" "r1n3" "r2n1" "r2n2" "r2n3")))
+    (loop for bits from 1 below (ash 1 (length grid)) do
+      (check-hostlist-fixture (loop for x in grid for i from 0 when (logbitp i bits) collect x))))
+  (assert (string= "n[1-999999999999]" (collect-hostlist '("n[1-999999999999]"))))
+  (assert (string= "node[0000-9999]"
+                   (collect-hostlist (loop for i downfrom 9999 to 0 collect (format nil "node~4,'0D" i)))))
+  (format t "Hostlist collection tests passed.~%")
+  t)
