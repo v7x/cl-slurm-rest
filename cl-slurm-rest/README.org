@@ -56,44 +56,6 @@ For ~:auth :direct-jwt~, supply exactly one of ~:jwt~ and ~:token-provider~. The
 
 Use ~:connect-timeout~ and ~:read-timeout~ to configure session timeouts. For curl GETs the first limits connection setup and their sum limits the entire transfer. A failed or empty token-provider result signals ~slurm:credential-error~ before sending a request. TLS setup or verification failures signal ~slurm:tls-error~ when the backend identifies them as such. A TLS alert during a curl read can instead surface as a generic ~slurm:transport-error~.
 
-* Health monitoring
-
-Use ~cl-slurm-rest/monitor~ for a small JSON report. Supply an existing session and choose the ping format for the site. The default is ~:native~ for Slurm's ~pings~ array. For a gateway with a top-level ~responding~ field:
-
-#+begin_src lisp
-(asdf:load-system "cl-slurm-rest/monitor")
-(slurm-monitor:health *gateway* :format :gateway-compact)
-#+end_src
-
-Expect one controller GET and one accounting GET. To reuse a saved version-1 ~system.health~ wrapper snapshot offline, call ~(slurm-monitor:render-health snapshot)~ instead.
-
-#+begin_example
-{"version":1,"operation":"slurm.health","status":"partial","services":[{"service":"controller","timestamp":1797965257,"state":"down"},{"service":"accounting","error":"authorization"}]}
-#+end_example
-
-Read ~status~ as observation completeness: ~ok~ for two successful observations, ~partial~ for one and ~failed~ for neither. Each observed service has a Unix timestamp in seconds and a state (~up~, ~mixed~ or ~down~). An unobserved service has an error code instead. A failure affecting the entire call, such as missing configuration, has a top-level ~error~. The 4096-byte UTF-8 limit applies to the JSON report, not to upstream responses.
-
-** Offline Autolith Lode (0.78.0)
-
-Use ~slurm.health~ with no arguments to test packaging. It renders a fixed wrapper snapshot without opening a session or contacting a gateway. Expect ~partial~: the controller was down at Unix time ~1700000000~ and accounting returned an authorization error. A successful tool call means the report was produced, not that the services are healthy.
-
-Start with a disposable home, empty config, data and cache directories, and no inherited path overrides or credentials. Check that the ASDF system name ~slurm~ and tool namespace ~slurm~ are free. In that home's ~.config/autolith/init.lisp~, substitute the absolute path to a trusted checkout in both forms:
-
-#+begin_src lisp
-(in-package :autolith)
-(asdf:load-asd #p"/absolute/path/to/slurmrest/cl-slurm-rest/cl-slurm-rest.asd")
-(declare-lode :system "slurm"
-              :source '(:file "/absolute/path/to/slurmrest/cl-slurm-rest/"))
-#+end_src
-
-Register the adjacent ASDF definitions first so the host can resolve the monitor's dependencies for the verification worker. Without this step, verification in a fresh 0.78.0 installation failed to find Dexador. Point ~:file~ at the directory containing ~slurm.asd~.
-
-1. Start Autolith normally. Run ~(help :lodes)~, ~(lodes)~ and ~(lode.info :system "slurm")~. Expect one command, ~slurm.health~. Ask for the offline Slurm health fixture and check both services.
-2. Run ~(lode.reload :system "slurm")~ and check for a single command again. To disable it across restarts, call the ~lode.deactivate~ tool with ~{"system":"slurm"}~. Restart and check that the fixture is unavailable. Call ~lode.activate~ with the same arguments to enable it again.
-3. If activation fails, correct the source or dependency paths and restart. Check ~lode.info~ and invoke the tool: a loaded ASDF system alone does not establish activation.
-
-On 0.78.0, clean verification passed load and activation. The Lode has no ~test-op~, so verification skipped tests. Run the five standalone suites under [[*Test and regenerate][Test and regenerate]] separately.
-
 * Domain wrapper
 
 Load ~cl-slurm-rest/wrapper~ to work with named domain operations rather than REST routes. The library and CLI use the same registry of ~read~, ~write~, and ~admin~ operations. The class describes the effect of the operation, not the permission Slurm requires.
@@ -209,7 +171,6 @@ For tests or a different HTTP implementation, supply ~:transport~ to ~make-clien
 (asdf:test-system "cl-slurm-rest/workflows")
 (asdf:test-system "cl-slurm-rest/wrapper")
 (asdf:test-system "cl-slurm-rest/wrapper/cli")
-(asdf:test-system "cl-slurm-rest/monitor")
 
 (asdf:load-system "cl-slurm-rest/generator")
 (let ((source (with-output-to-string (stream)

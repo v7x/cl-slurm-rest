@@ -64,16 +64,3 @@
   :perform (asdf:test-op (op system)
              (declare (ignore op system))
              (uiop:symbol-call :slurm-wrapper/cli/tests :run-tests)))
-
-(asdf:defsystem "cl-slurm-rest/monitor"
-  :description "Bounded JSON health reports for Slurm monitoring"
-  :depends-on ("cl-slurm-rest/wrapper" "yason" "babel")
-  :components ((:file "monitor"))
-  :in-order-to ((asdf:test-op (asdf:test-op "cl-slurm-rest/monitor/tests"))))
-
-(asdf:defsystem "cl-slurm-rest/monitor/tests"
-  :depends-on ("cl-slurm-rest/monitor")
-  :components ((:file "monitor-tests"))
-  :perform (asdf:test-op (op system)
-             (declare (ignore op system))
-             (uiop:symbol-call :slurm-monitor/tests :run-tests)))
