@@ -156,14 +156,15 @@ Read one S-expression on stdout by default. Put ~--raw~ (JSON) or ~--human-reada
 
 Use the ~slurm~ Lode with Autolith 0.78.0. The CLI and Lode share the wrapper registry, JSON argument decoder and session construction. The 15 tools cover 165 operations (105 read, 27 write, 33 admin), subject to the v0.0.44 limits above.
 
-** Install from this checkout
+** Install from GitHub
 
-In your global Autolith ~init.lisp~, register the client ASD before declaring the Lode. Substitute the absolute path to this checkout in both forms. Keep the trailing slash on the source directory.
+Add this declaration to your global Autolith ~init.lisp~ to use the ~master~ branch:
 
 #+begin_src lisp
 (in-package :autolith)
-(asdf:load-asd #P"/path/to/cl-slurm-rest/cl-slurm-rest.asd")
-(declare-lode :system "slurm" :source '(:file "/path/to/cl-slurm-rest/"))
+(declare-lode :system "slurm"
+              :source '(:git "https://github.com/v7x/cl-slurm-rest.git"
+                        :ref (:branch "master")))
 #+end_src
 
 Restart Autolith and enter ~(slurm-status)~ to check the configuration offline. For a previously disabled installation, call ~lode.activate~ with ~system~ set to ~slurm~. Use ~lode.deactivate~ to disable it across restarts.
