@@ -5,6 +5,12 @@
   (:export #:make-session #:session #:session-client #:session-auth #:session-api-version
            #:find-operation #:operations #:invoke #:operation-domain #:operation-name
            #:operation-class #:operation-arguments
+           #:operation-summary #:operation-required #:operation-defaults
+           #:operation-choices #:operation-external-arguments
+           #:decode-arguments #:environment-session #:operation-json #:operation-help #:interface-error
+           #:settings #:load-settings #:settings-mode #:settings-profile #:settings-output
+           #:settings-max-bytes #:settings-profile-names #:profile-session #:profile-arguments
+           #:invoke-profile
            #:outcome #:outcome-item #:outcome-value #:outcome-error
            #:json-value #:partial-result-p #:failed-result-p
            #:render-result #:sexp-field #:write-sexp #:output-error #:execution-status
@@ -30,6 +36,11 @@
   (name "" :read-only t)
   (class :read :read-only t)
   (arguments nil :read-only t)
+  (summary "" :read-only t)
+  (required nil :read-only t)
+  (defaults nil :read-only t)
+  (choices nil :read-only t)
+  (external-arguments nil :read-only t)
   (positionals nil :read-only t)
   (function nil :read-only t))
 
@@ -96,15 +107,26 @@
           (push key seen)))
 
 (defmacro define-domain-operation (domain name class lambda-list &body body)
+  "The first docstring line is the external summary. An optional metadata plist
+following it describes required keywords, Lisp-only keys and a choices plist form.
+Only constant non-NIL defaults are published, never evaluated session defaults."
   (let* ((key (string-upcase (concatenate 'string domain "-" (substitute #\- #\_ name))))
          (function (intern key '#:slurm-wrapper))
          (positionals (loop for var in (rest lambda-list) until (eq var '&key)
                             collect (intern (symbol-name var) :keyword)))
-         (arguments (append positionals
-                            (loop for argument in (cdr (member '&key lambda-list))
-                                  for var = (if (consp argument) (first argument) argument)
-                                  collect (if (consp var) (first var) (intern (symbol-name var) :keyword)))))
+         (keys (cdr (member '&key lambda-list)))
+         (keywords (loop for argument in keys
+                         for var = (if (consp argument) (first argument) argument)
+                         collect (if (consp var) (first var) (intern (symbol-name var) :keyword))))
+         (arguments (append positionals keywords))
+         (defaults (loop for key in keywords for spec in keys
+                         for value = (and (consp spec) (second spec))
+                         when (and value (constantp value)) append (list key value)))
          (doc (when (stringp (first body)) (pop body)))
+         (summary (when doc (subseq doc 0 (position #\Newline doc))))
+         (metadata (when (and (consp (first body)) (keywordp (caar body))) (pop body)))
+         (required (append positionals (getf metadata :required)))
+         (external (remove-if (lambda (key) (member key (getf metadata :lisp-only))) arguments))
          (declarations (loop while (and (consp (first body)) (eq (caar body) 'declare))
                              collect (pop body)))
          (options (gensym "OPTIONS")) (output (gensym "OUTPUT"))
@@ -114,12 +136,12 @@
          (session (first lambda-list)))
     `(progn
        (defun ,function (,@(ldiff lambda-list (member '&key lambda-list))
-                         &rest ,options &key ,@(cdr (member '&key lambda-list))
+                         &rest ,options &key ,@keys
                          ((:output ,output) *default-output*) ((:max-bytes ,budget) nil ,budget-p))
          ,@(when doc (list doc))
          ,@declarations
          (check-type ,session session)
-         (check-call-keys ,options ',(nthcdr (length positionals) arguments))
+         (check-call-keys ,options ',keywords)
          (check-output ,output ,budget ,budget-p)
          (flet ((,run () ,@body))
            (if *collect-observations-p*
@@ -130,6 +152,8 @@
                                    ,output ,budget))))))
        (setf (gethash (operation-key ,domain ,name) *operations*)
              (%make-operation :domain ,domain :name ,name :class ,class
+                              :summary ,summary :required ',required :external-arguments ',external
+                              :defaults (list ,@defaults) :choices ,(getf metadata :choices)
                               :arguments ',arguments :positionals ',positionals :function ',function))
        (export ',function '#:slurm-wrapper))))
 

@@ -1,7 +1,10 @@
 (in-package #:slurm-wrapper)
 
+(defparameter *services* '(:controller :accounting :both))
+(defparameter *ping-formats* '(:native :gateway-compact))
+
 (defun system-services (service)
-  (ecase (choice service '(:controller :accounting :both))
+  (ecase (choice service *services*)
     (:controller '(:controller)) (:accounting '(:accounting)) (:both '(:controller :accounting))))
 
 (defun system-ping-route (service)
@@ -26,11 +29,13 @@
 
 (define-domain-operation "system" "ping" :read (session &key (service :both) (format :native))
   "Return independently timestamped outcomes for the selected services."
-  (let ((format (choice format '(:native :gateway-compact))))
+  (:choices (list :service *services* :format *ping-formats*))
+  (let ((format (choice format *ping-formats*)))
     (batch (system-services service) (lambda (service) (system-ping-one session service format)))))
 
 (define-domain-operation "system" "health" :read (session &key (format :native))
   "Report the controller and accounting pings independently; a failed observation is not a down ping."
+  (:choices (list :format *ping-formats*))
   (system-ping session :format format))
 
 (defun system-diagnostics-one (session service)
@@ -39,6 +44,8 @@
                      (:accounting 'slurm:slurmdb-v0044-get-diag))))
 
 (define-domain-operation "system" "diagnostics" :read (session &key (service :both))
+  "Retrieve diagnostic counters from each selected service."
+  (:choices (list :service *services*))
   (batch (system-services service) (lambda (service) (system-diagnostics-one session service))))
 
 (defun system-statistics (session predicate)
@@ -51,18 +58,23 @@
     result))
 
 (define-domain-operation "system" "scheduler-stats" :read (session)
+  "Report scheduling cycle statistics."
   (system-statistics session (lambda (key) (eql 0 (search "schedule_" key)))))
 
 (define-domain-operation "system" "backfill-stats" :read (session)
+  "Report backfill scheduling statistics."
   (system-statistics session (lambda (key) (eql 0 (search "bf_" key)))))
 
 (define-domain-operation "system" "rpc-stats" :read (session)
+  "Report RPC counts by message and user, including pending requests."
   (system-statistics session (lambda (key) (member key '("rpcs_by_message_type" "rpcs_by_user"
                                                         "pending_rpcs" "pending_rpcs_by_hostlist")
                                                  :test #'string=))))
 
 (define-domain-operation "system" "version" :read (session &key (service :controller) (format :native))
-  (let ((format (choice format '(:native :gateway-compact))))
+  "Read plugin and server versions from ping responses."
+  (:choices (list :service *services* :format *ping-formats*))
+  (let ((format (choice format *ping-formats*)))
     (object "api_version" (session-api-version session)
             "servers" (batch (system-services service)
                              (lambda (service)
@@ -93,6 +105,7 @@
             'vector)))
 (define-domain-operation "system" "capabilities" :read (session &key (service :controller) (format :native))
   "Report discovered REST routes and observed plugin metadata, without inferring authorization."
+  (:choices (list :service *services* :format *ping-formats*))
   (object "version" (system-version session :service service :format format)
           "wrapper_operations" (map 'vector (lambda (descriptor)
                                              (object "domain" (operation-domain descriptor)
@@ -106,6 +119,7 @@
                                 0)))
 
 (define-domain-operation "system" "snapshot" :read (session)
+  "Sample nodes, partitions, jobs, reservations and diagnostics separately."
   (let ((sources (list (cons "nodes" 'slurm:slurm-v0044-get-nodes)
                        (cons "partitions" 'slurm:slurm-v0044-get-partitions)
                        (cons "jobs" 'slurm:slurm-v0044-get-jobs)

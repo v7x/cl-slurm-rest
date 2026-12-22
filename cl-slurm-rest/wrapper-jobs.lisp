@@ -55,9 +55,12 @@
     (:live (request session #'slurm:slurm-v0044-get-job id))
     (:accounting (request session #'slurm:slurmdb-v0044-get-job id))))
 
+(defparameter *job-sources* '(:live :accounting :combined))
+
 (define-domain-operation "jobs" "get" :read (session &key ids (source :live))
   "Get job records by ID. Return per-ID outcomes with source-tagged snapshots."
-  (let ((source (choice source '(:live :accounting :combined))))
+  (:required (:ids) :choices (list :source *job-sources*))
+  (let ((source (choice source *job-sources*)))
     (batch (selection ids)
            (lambda (id)
              (flet ((read-one (kind) (job-snapshot kind (job-get-model session id kind) :jobs)))
@@ -157,8 +160,10 @@
 (define-domain-operation "jobs" "list" :read
     (session &key (source :live) user account partition state qos node name cluster updated-since
               start-time end-time)
-  "Return records (live/accounting) or separate source outcomes (combined). Live criteria are exact local filters, except for UPDATED-SINCE; NODE is a single hostname for live queries. Accounting criteria are SlurmDB query parameters."
-  (let ((kind (choice source '(:live :accounting :combined))))
+  "Return records (live/accounting) or separate source outcomes (combined).
+Live criteria are exact local filters, except for UPDATED-SINCE; NODE is a single hostname for live queries. Accounting criteria are SlurmDB query parameters."
+  (:choices (list :source *job-sources*))
+  (let ((kind (choice source *job-sources*)))
     (job-check-interval start-time end-time)
     (when (and updated-since (not (typep updated-since '(integer 0))))
       (invalid "UPDATED-SINCE must be a nonnegative Unix timestamp."))
@@ -194,6 +199,7 @@
 (define-domain-operation "jobs" "history" :read
     (session &key start-time end-time user account partition state qos node name cluster)
   "Query accounting with a required increasing interval in Unix seconds."
+  (:required (:start-time :end-time))
   (job-check-interval start-time end-time t)
   (jobs-list session :source :accounting :start-time start-time :end-time end-time
              :user user :account account :partition partition :state state :qos qos
@@ -208,6 +214,7 @@
 
 (define-domain-operation "jobs" "steps" :read (session &key ids)
   "Extract steps from accounting responses, grouped by their parent records."
+  (:required (:ids))
   (batch (selection ids)
          (lambda (id)
            (let ((model (job-get-model session id :accounting)))
@@ -218,10 +225,13 @@
 
 (define-domain-operation "jobs" "allocation" :read (session &key ids)
   "Return per-ID snapshots of controller resource layouts."
+  (:required (:ids))
   (batch (selection ids) (lambda (id) (job-layout session id))))
 
 (define-domain-operation "jobs" "details" :read (session &key ids)
-  "Return independent live, accounting and allocation outcomes; accounting steps use the same historical observation."
+  "Return independent live, accounting and allocation outcomes.
+Accounting steps use the same historical observation."
+  (:required (:ids))
   (batch (selection ids)
          (lambda (id)
            (job-observations
@@ -263,7 +273,9 @@
    :test #'equal :from-end t))
 
 (define-domain-operation "jobs" "dependencies" :read (session &key ids resolve)
-  "Inspect controller dependency expressions and optionally query their direct local job references. Resolution is bounded to 100 unique references per record."
+  "Inspect controller dependency expressions and optionally query their direct local job references.
+Resolution is bounded to 100 unique references per record."
+  (:required (:ids))
   (unless (member resolve (list nil t slurm:json-true slurm:json-false))
     (invalid "RESOLVE must be a boolean."))
   (batch (selection ids)
@@ -304,7 +316,9 @@
        (jobs-list session :user user :account account :partition partition :state "PENDING" :qos qos)))
 
 (define-domain-operation "jobs" "wait" :read (session &key ids state (timeout 60) (poll-interval 2))
-  "Poll the native state endpoint until every explicit ID matches or the timeout expires. A missing record is not a terminal state."
+  "Poll the native state endpoint until every explicit ID matches or the timeout expires.
+A missing record is not a terminal state."
+  (:required (:ids :state))
   (unless (and (realp timeout) (<= 0 timeout 86400) (realp poll-interval) (<= 1/100 poll-interval 86400))
     (invalid "Wait timeout must be 0 to 86400 seconds; poll interval must be 0.01 to 86400 seconds."))
   (let* ((ids (job-state-ids ids))
@@ -327,12 +341,16 @@
                                                internal-time-units-per-second))))
                (when (> delay 0) (sleep delay))))))
 
+(defparameter *job-summary-sources* '(:live :accounting))
+(defparameter *job-summary-fields* '(:state :account :partition :user :qos :cluster))
+
 (define-domain-operation "jobs" "summary" :read
     (session &key (source :live) (by :state) user account partition state qos node name cluster
               start-time end-time)
   "Count records by dimension; multi-flag job states contribute to each reported state."
-  (let* ((source (choice source '(:live :accounting)))
-         (by (choice by '(:state :account :partition :user :qos :cluster)))
+  (:choices (list :source *job-summary-sources* :by *job-summary-fields*))
+  (let* ((source (choice source *job-summary-sources*))
+         (by (choice by *job-summary-fields*))
          (records (jobs-list session :source source :user user :account account :partition partition
                              :state state :qos qos :node node :name name :cluster cluster
                              :start-time start-time :end-time end-time))
@@ -407,7 +425,8 @@
 
 (define-domain-operation "jobs" "cancel" :write
     (session &key ids user account partition qos state name (max-matches +ordinary-job-limit+))
-  "Cancel by explicit IDs or exact live criteria anchored by USER, ACCOUNT, or NAME. Resolve to a capped set before sending any mutation."
+  "Cancel by explicit IDs or exact live criteria anchored by USER, ACCOUNT, or NAME.
+Resolve to a capped set before sending any mutation."
   (unless (typep max-matches '(integer 1 20)) (invalid "MAX-MATCHES must be between 1 and 20."))
   (when (and ids (or user account partition qos state name))
     (invalid "Use explicit job IDs or cancellation criteria, not both."))
@@ -436,6 +455,7 @@
 
 (define-domain-operation "jobs" "signal" :write (session &key ids signal)
   "Send a signal to explicit jobs or steps without selector flags."
+  (:required (:ids :signal))
   (unless (typep signal '(or string (integer 1 64)))
     (invalid "Supply a signal number (1 to 64) or name."))
   (let ((signal (job-id-text signal)))
@@ -455,10 +475,12 @@
 
 (define-domain-operation "jobs" "hold" :write (session &key ids)
   "Set the hold field on explicit jobs."
+  (:required (:ids))
   (job-patch session ids (object "hold" slurm:json-true)))
 
 (define-domain-operation "jobs" "release" :write (session &key ids)
   "Clear the hold field on explicit jobs."
+  (:required (:ids))
   (job-patch session ids (object "hold" slurm:json-false)))
 
 (defun job-checked-body (value &optional whitelist)
@@ -472,6 +494,7 @@
 
 (define-domain-operation "jobs" "update" :write (session &key ids changes)
   "Change explicitly whitelisted ordinary attributes. Times use Slurm's native units."
+  (:required (:ids :changes))
   (job-patch session ids
              (job-checked-body changes '("name" "comment" "dependency" "begin_time" "time_limit" "mail_type" "mail_user"))))
 
@@ -504,22 +527,24 @@
     body))
 
 (define-domain-operation "jobs" "submit" :write (session &key job components script)
-  "Submit a batch, array, or heterogeneous batch job. SCRIPT is passed as data."
+  "Submit one job or 1 to 20 heterogeneous components. SCRIPT is passed as data."
   (request session #'slurm:slurm-v0044-post-job-submit
            :body (job-submission-body job components "jobs" :script script :allow-script-p t)))
 
 (define-domain-operation "jobs" "allocate" :write (session &key job components)
-  "Request a resource allocation independently of batch execution."
+  "Request a resource allocation for one job or 1 to 20 heterogeneous components."
   (request session #'slurm:slurm-v0044-post-job-allocate
            :body (job-submission-body job components "hetjob")))
 
 (define-domain-operation "jobs" "set_priority" :admin (session &key ids priority)
   "Set an explicit scheduler priority. Use JOBS-HOLD to request zero (held)."
+  (:required (:ids :priority))
   (unless (typep priority '(integer 1 4294967293)) (invalid "Expected a positive Slurm priority."))
   (job-patch session ids (object "priority" (object "set" slurm:json-true "number" priority))))
 
 (define-domain-operation "jobs" "override" :admin (session &key ids changes)
   "Request a privileged controller update using the native description object."
+  (:required (:ids :changes))
   (job-patch session ids (job-checked-body changes)))
 
 (defun job-bulk-token-p (value)
@@ -540,6 +565,7 @@
 
 (define-domain-operation "jobs" "cancel_bulk" :admin (session &key criteria)
   "Use native bulk cancellation with explicit, non-wildcard selectors."
+  (:required (:criteria))
   (let* ((scope '("account" "job_name" "job_state" "jobs" "nodes" "partition" "qos" "reservation"
                   "user_id" "user_name" "wckey"))
          (criteria (job-checked-body criteria (list* "flags" "signal" scope)))
@@ -556,6 +582,7 @@
 
 (define-domain-operation "jobs" "correct_record" :admin (session &key ids changes)
   "Amend the selected accounting records with the native correction object."
+  (:required (:ids :changes))
   (let ((changes (job-checked-body changes '("comment" "derived_exit_code" "extra" "tres" "wckey"))))
     (batch (selection ids)
            (lambda (id) (request session #'slurm:slurmdb-v0044-post-job id :body changes)))))

@@ -203,6 +203,7 @@
     (batch names (lambda (name) (items (request session #'slurm:slurm-v0044-get-node name) :nodes)))))
 
 (define-domain-operation "nodes" "list" :read (session &key state partition feature resource (minimum 1))
+  "Filter controller nodes by state, partition, feature or configured resources."
   (inventory-filter-nodes (inventory-nodes session) state partition feature resource minimum))
 
 (define-domain-operation "nodes" "unavailable" :read (session &key partition)
@@ -216,6 +217,7 @@
     (object "sample_started_at" sample "nodes" nodes "jobs" (inventory-job-nodes (inventory-jobs session) nodes))))
 
 (define-domain-operation "nodes" "resources" :read (session names)
+  "Inspect reported node resource counts."
   (let ((hostlist (inventory-host-query names)))
     (map 'vector #'inventory-node-resources (inventory-select-nodes (inventory-nodes session) hostlist))))
 
@@ -267,18 +269,23 @@
     (inventory-node-post session names body)))
 
 (define-domain-operation "nodes" "drain" :write (session names &key reason)
+  "Drain explicit nodes, optionally providing a reason."
   (inventory-node-state session names "DRAIN" reason))
 
 (define-domain-operation "nodes" "resume" :write (session names)
+  "Resume scheduling on explicit nodes."
   (inventory-node-state session names "RESUME" nil))
 
 (define-domain-operation "nodes" "undrain" :write (session names)
+  "Clear the drain flag on explicit nodes."
   (inventory-node-state session names "UNDRAIN" nil))
 
 (define-domain-operation "nodes" "set_reason" :write (session names reason)
+  "Set the reason text on explicit nodes."
   (inventory-node-post session names (object "reason" (inventory-text reason))))
 
 (define-domain-operation "nodes" "set_weight" :write (session names weight)
+  "Set a 32-bit unsigned scheduling weight on explicit nodes."
   (inventory-node-post session names (object "weight" (inventory-number-object weight 32))))
 
 (define-domain-operation "nodes" "update" :write (session names &key reason weight comment extra)
@@ -291,14 +298,17 @@
     (inventory-node-post session names body)))
 
 (define-domain-operation "nodes" "down" :admin (session names &key reason)
+  "Mark explicit nodes down, optionally providing a reason."
   (inventory-node-state session names "DOWN" reason))
 
 (define-domain-operation "nodes" "force_power_down" :admin (session names)
+  "Unsupported in v0.0.44: no forced power-down state."
   (declare (ignore names))
   (unsupported "v0.0.44 node state schema has no forced power-down state; POWER_DOWN is not a substitute."))
 
 (define-domain-operation "nodes" "configure" :admin
     (session names &key address hostname features active-features gres topology cpu-bind)
+  "Configure explicit node addresses, features or topology."
   (let ((body (object)))
     (loop for value in (list address hostname features active-features)
           for key in '("address" "hostname" "features" "features_act")
@@ -311,10 +321,13 @@
     (when (zerop (hash-table-count body)) (invalid "Specify a structural field to configure."))
     (inventory-node-post session names body)))
 
+(defparameter *dynamic-node-states* '(:cloud :future))
+
 (define-domain-operation "nodes" "create" :admin (session names &key (state :cloud) cpus memory-mib)
   "Create explicit dynamic node names."
+  (:choices (list :state *dynamic-node-states*))
   (let ((names (inventory-literals names))
-        (state (choice state '(:cloud :future))))
+        (state (choice state *dynamic-node-states*)))
     (when cpus (inventory-require cpus '(integer 1 65535) "CPU count must be between 1 and 65535."))
     (when memory-mib (inventory-require memory-mib '(integer 1 #.(1- (expt 2 64))) "Memory must be a positive 64-bit MiB count."))
     (batch names
@@ -325,15 +338,18 @@
                                             name (symbol-name state) cpus memory-mib)))))))
 
 (define-domain-operation "nodes" "delete" :admin (session names)
+  "Delete explicit dynamic nodes."
   (batch (inventory-literals names)
          (lambda (name) (request session #'slurm:slurm-v0044-delete-node name))))
 
 ;;; Partitions are read-only in the pinned REST version.
 
 (define-domain-operation "partitions" "get" :read (session names)
+  "Fetch partition records by name."
   (inventory-named-reads session names #'slurm:slurm-v0044-get-partition :partitions))
 
 (define-domain-operation "partitions" "list" :read (session &key state)
+  "List partitions, optionally filtered by state."
   (let ((rows (inventory-partitions session)))
     (if state (filter-items rows (lambda (p) (inventory-has state (field (field p :partition) :state)))) rows)))
 
@@ -353,20 +369,24 @@
                    (map 'vector composer (items (request session endpoint name) field-key))))))
 
 (define-domain-operation "partitions" "nodes" :read (session names)
+  "Find member nodes of named partitions."
   (let* ((names (inventory-literals names)) (nodes (inventory-nodes session)))
     (inventory-compose session names #'slurm:slurm-v0044-get-partition :partitions
                        (lambda (p) (inventory-partition-nodes p nodes)))))
 
 (define-domain-operation "partitions" "jobs" :read (session names)
+  "Find jobs associated with named partitions."
   (let* ((names (inventory-literals names)) (jobs (inventory-jobs session)))
     (batch names (lambda (name) (inventory-partition-jobs name jobs)))))
 
 (define-domain-operation "partitions" "capacity" :read (session names)
+  "Summarize node capacity by partition."
   (let* ((names (inventory-literals names)) (nodes (inventory-nodes session)))
     (inventory-compose session names #'slurm:slurm-v0044-get-partition :partitions
                        (lambda (p) (inventory-capacity (inventory-partition-nodes p nodes))))))
 
 (define-domain-operation "partitions" "policy" :read (session names)
+  "Show scheduling policy fields for named partitions."
   (inventory-compose session names #'slurm:slurm-v0044-get-partition :partitions
                      (lambda (p)
                        (object "name" (field p :name) "defaults" (field p :defaults)
@@ -407,9 +427,11 @@
             (inventory-tokens (field row :licenses)))))
 
 (define-domain-operation "reservations" "get" :read (session names)
+  "Fetch reservation records by name."
   (inventory-named-reads session names #'slurm:slurm-v0044-get-reservation :reservations))
 
 (define-domain-operation "reservations" "list" :read (session &key start end account user partition resource)
+  "Filter reservations by time, access, partition or resource."
   (when start (inventory-time start))
   (when end (inventory-time end))
   (when (and start end) (inventory-interval start end))
@@ -422,10 +444,12 @@
            (or (null resource) (inventory-reservation-resource-p row resource))))))
 
 (define-domain-operation "reservations" "active" :read (session &key (at (inventory-now)))
+  "List reservations active at a Unix timestamp, defaulting to now."
   (inventory-time at)
   (reservations-list session :start at :end (1+ at)))
 
 (define-domain-operation "reservations" "upcoming" :read (session &key (after (inventory-now)) before)
+  "List reservations starting after a Unix timestamp, defaulting to now."
   (inventory-time after)
   (when before (inventory-interval after before))
   (filter-items (inventory-reservations session)
@@ -463,11 +487,13 @@ No recurrence expansion, scheduler validation, or guarantee that this finds ever
                          'vector))))
 
 (define-domain-operation "reservations" "nodes" :read (session names)
+  "Find nodes belonging to named reservations."
   (let* ((names (inventory-literals names)) (nodes (inventory-nodes session)))
     (inventory-compose session names #'slurm:slurm-v0044-get-reservation :reservations
                        (lambda (row) (inventory-reservation-nodes row nodes)))))
 
 (define-domain-operation "reservations" "jobs" :read (session names)
+  "Find jobs associated with named reservations."
   (let* ((names (inventory-literals names)) (jobs (inventory-jobs session)))
     (batch names (lambda (name) (filter-items jobs (lambda (j) (equal name (field j :resv-name))))))))
 
@@ -493,7 +519,8 @@ No recurrence expansion, scheduler validation, or guarantee that this finds ever
 
 (define-domain-operation "reservations" "create" :write
     (session name &key start end users accounts groups partition nodes node-count comment)
-  "Submit one bounded ordinary reservation description. Slurm determines create/update semantics."
+  "Create an interval reservation for nodes, a node count or a partition."
+  (:required (:start :end))
   (inventory-interval start end)
   (unless (or nodes node-count partition) (invalid "Specify nodes, a node count, or a partition."))
   (inventory-post-reservation session
@@ -517,12 +544,17 @@ No recurrence expansion, scheduler validation, or guarantee that this finds ever
     (reservations-update session name :end end)))
 
 (define-domain-operation "reservations" "delete" :write (session names)
+  "Delete named reservations."
   (batch (inventory-literals names)
          (lambda (name) (request session #'slurm:slurm-v0044-delete-reservation name))))
+
+(defparameter *reservation-flags*
+  '(:maint :no-maint :ignore-jobs :no-ignore-jobs :overlap :force-start))
 
 (define-domain-operation "reservations" "override" :admin
     (session name flags &key start end users accounts groups partition nodes node-count comment)
   "Request explicit exceptional flags, subject to Slurm validation."
+  (:choices (list :flags *reservation-flags*))
   (let ((body (inventory-reservation-body name start end users accounts groups partition nodes node-count comment))
         (flags (cond ((or (keywordp flags) (stringp flags)) (list flags))
                      ((or (and (consp flags) (proper-list-p flags))
@@ -531,8 +563,7 @@ No recurrence expansion, scheduler validation, or guarantee that this finds ever
     (setf (gethash "flags" body)
           (map 'vector (lambda (flag)
                          (substitute #\_ #\-
-                                     (symbol-name (choice flag '(:maint :no-maint :ignore-jobs :no-ignore-jobs
-                                                                  :overlap :force-start)))))
+                                     (symbol-name (choice flag *reservation-flags*))))
                flags))
     (inventory-post-reservation session body)))
 
@@ -546,6 +577,7 @@ No recurrence expansion, scheduler validation, or guarantee that this finds ever
     (if type (filter-items definitions (lambda (row) (equal type (field row :type)))) definitions)))
 
 (define-domain-operation "resources" "get" :read (session &key id type name)
+  "Select accounting TRES definitions by ID, type or name."
   (unless (or id type name) (invalid "Specify a TRES ID, type, or name."))
   (when id (inventory-require id '(integer 1 *) "TRES ID must be a positive integer."))
   (filter-items (resources-list session :type type)
@@ -563,6 +595,7 @@ No recurrence expansion, scheduler validation, or guarantee that this finds ever
     (if hostlist (inventory-select-nodes nodes hostlist) nodes)))
 
 (define-domain-operation "resources" "inventory" :read (session &key names partition)
+  "Inspect configured and allocated resources on selected nodes."
   (map 'vector #'inventory-node-resources (inventory-scoped-nodes session names partition)))
 
 (defun inventory-tres-totals (nodes source)
@@ -573,10 +606,12 @@ No recurrence expansion, scheduler validation, or guarantee that this finds ever
     (object "observed_totals" totals "nodes_reporting" coverage "node_count" (length nodes))))
 
 (define-domain-operation "resources" "capacity" :read (session &key names partition)
+  "Summarize configured resources on selected nodes."
   (let ((nodes (inventory-scoped-nodes session names partition)))
     (object "capacity" (inventory-capacity nodes) "configured_tres" (inventory-tres-totals nodes :tres))))
 
 (define-domain-operation "resources" "allocated" :read (session &key names partition)
+  "Summarize allocated resources on selected nodes."
   (let ((nodes (inventory-scoped-nodes session names partition)))
     (object "allocated_cpus" (inventory-sum nodes :alloc-cpus)
             "allocated_memory_mib" (inventory-sum nodes :alloc-memory)
@@ -639,9 +674,11 @@ Reports known headroom (mem in MiB), not eligibility for a particular job. No po
                      'vector))))
 
 (define-domain-operation "nodes" "available" :read (session &key partition feature names (resource "cpu") (minimum 1))
+  "Estimate nodes with sufficient observed resource headroom."
   (resources-available session :partition partition :feature feature :names names :resource resource :minimum minimum))
 
 (define-domain-operation "resources" "layout" :read (session job-id)
+  "Get the node layout for one job."
   (unless (or (typep job-id '(integer 1 *)) (inventory-literal-p job-id)) (invalid "Specify a job identifier."))
   (items (request session #'slurm:slurm-v0044-get-resources job-id) :nodes))
 

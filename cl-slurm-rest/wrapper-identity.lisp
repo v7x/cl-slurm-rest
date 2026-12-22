@@ -46,6 +46,8 @@
                  (apply #'object "name" (identity-name name) properties)))
 
 (define-domain-operation "users" "get" :read (session &key names with-assocs with-coords with-wckeys with-deleted)
+  "Retrieve users by name."
+  (:required (:names))
   (batch (mapcar #'identity-name (selection names))
          (lambda (name)
            (identity-named (items (request session #'slurm:slurmdb-v0044-get-user name
@@ -56,6 +58,7 @@
                            name))))
 
 (define-domain-operation "users" "list" :read (session &key admin-level default-account default-wckey with-assocs with-coords with-wckeys with-deleted)
+  "Filter users by administration level, default account or workload key."
   (items (request session #'slurm:slurmdb-v0044-get-users :admin-level admin-level
                   :default-account default-account :default-wckey default-wckey
                   :with-assocs (identity-query-flag with-assocs)
@@ -64,6 +67,8 @@
                   :with-deleted (identity-query-flag with-deleted)) :users))
 
 (define-domain-operation "users" "create" :write (session &key name default-account default-wckey)
+  "Register a user with optional defaults."
+  (:required (:name))
   (let ((defaults (object)))
     (when default-account (setf (gethash "account" defaults) (identity-name default-account)))
     (when default-wckey (setf (gethash "wckey" defaults) (identity-name default-wckey)))
@@ -72,6 +77,8 @@
         (identity-user-post session name "default" defaults))))
 
 (define-domain-operation "users" "set-defaults" :write (session &key name default-account default-wckey)
+  "Change the default account or workload key."
+  (:required (:name))
   (let ((defaults (object)))
     (when default-account (setf (gethash "account" defaults) (identity-name default-account)))
     (when default-wckey (setf (gethash "wckey" defaults) (identity-name default-wckey)))
@@ -79,6 +86,8 @@
 
 (define-domain-operation "users" "create-with-associations" :write
     (session &key names accounts clusters partitions default-account default-wckey)
+  "Register users and associate them with accounts on selected clusters."
+  (:required (:names :accounts :clusters))
   ;; This endpoint accepts a conditional set, not arbitrary association patches.
   (let ((conditions (object "users" (map 'vector #'identity-name (selection names))
                             "accounts" (map 'vector #'identity-name (selection accounts))
@@ -91,14 +100,22 @@
     (request session #'slurm:slurmdb-v0044-post-users-association
              :body (object "user" user "association_condition" conditions))))
 
+(defparameter *user-levels* '(:none :operator :administrator))
+
 (define-domain-operation "users" "set-admin-level" :admin (session &key name level)
+  "Set one user's administrative level."
+  (:required (:name :level) :choices (list :level *user-levels*))
   (identity-user-post session name "administrator_level"
-                      (vector (identity-choice level '("None" "Operator" "Administrator")))))
+                      (vector (identity-choice level (mapcar #'string-capitalize *user-levels*)))))
 
 (define-domain-operation "users" "rename" :admin (session &key name new-name)
+  "Rename an accounting user."
+  (:required (:name :new-name))
   (identity-user-post session new-name "old_name" (identity-name name)))
 
 (define-domain-operation "users" "delete" :admin (session &key names)
+  "Delete named accounting users."
+  (:required (:names))
   (batch (mapcar #'identity-name (selection names))
          (lambda (name) (request session #'slurm:slurmdb-v0044-delete-user name))))
 
@@ -110,6 +127,8 @@
                         "organization" organization properties)))
 
 (define-domain-operation "accounts" "get" :read (session &key names with-assocs with-coords with-deleted)
+  "Retrieve account records by name."
+  (:required (:names))
   (batch (mapcar #'identity-name (selection names))
          (lambda (name)
            (identity-named (items (request session #'slurm:slurmdb-v0044-get-account name
@@ -119,6 +138,7 @@
                            name))))
 
 (define-domain-operation "accounts" "list" :read (session &key description with-assocs with-coords with-deleted)
+  "List accounts, optionally including associations or coordinators."
   (items (request session #'slurm:slurmdb-v0044-get-accounts :description description
                   :withassociations (identity-query-flag with-assocs)
                   :withcoordinators (identity-query-flag with-coords)
@@ -126,6 +146,8 @@
          :accounts))
 
 (define-domain-operation "accounts" "create" :write (session &key name description organization)
+  "Register an account with description and organization."
+  (:required (:name :description :organization))
   (identity-account-post session name description organization))
 
 (defun identity-account (session name &key with-coords)
@@ -134,6 +156,8 @@
                                  :with-coords (identity-query-flag with-coords)) :accounts) name)))
 
 (define-domain-operation "accounts" "update" :write (session &key name description organization)
+  "Update account description or organization."
+  (:required (:name))
   (unless (or description organization) (error "Specify a description or organization."))
   ;; The POST schema requires both fields. Preserve the undesignated field.
   (let ((existing (unless (and description organization) (identity-account session name))))
@@ -142,6 +166,8 @@
 
 (define-domain-operation "accounts" "create-with-associations" :write
     (session &key names clusters description organization)
+  "Create accounts with associations on selected clusters."
+  (:required (:names :clusters :description :organization))
   (check-type description string)
   (check-type organization string)
   (request session #'slurm:slurmdb-v0044-post-accounts-association
@@ -152,6 +178,8 @@
 
 (define-domain-operation "accounts" "set-coordinators" :admin
     (session &key name (coordinators nil coordinators-p))
+  "Replace account coordinators with an explicit list of names."
+  (:required (:name :coordinators))
   (unless coordinators-p (invalid "Specify the desired coordinator names explicitly."))
   (let* ((coords (map 'vector (lambda (user) (object "name" user)) (identity-name-vector coordinators)))
          (existing (identity-account session name)))
@@ -159,6 +187,8 @@
                            "coordinators" coords)))
 
 (define-domain-operation "accounts" "delete" :admin (session &key names)
+  "Delete named accounts."
+  (:required (:names))
   (batch (mapcar #'identity-name (selection names))
          (lambda (name) (request session #'slurm:slurmdb-v0044-delete-account name))))
 
@@ -199,9 +229,12 @@
                            (equal partition (identity-absent-name (field row :partition))))))))
 
 (define-domain-operation "associations" "list" :read (session &key cluster account user partition qos)
+  "List associations matching the supplied filters."
   (identity-association-rows session :cluster cluster :account account :user user :partition partition :qos qos))
 
 (define-domain-operation "associations" "get" :read (session &key cluster account user partition id)
+  "Fetch exact associations by cluster and account or ID."
+  (:required (:cluster))
   ;; Missing user/partition denotes the account-wide/unpartitioned record
   ;; for a constituent selector, not all users or partitions.
   (identity-exact-associations session cluster account user partition :id id))
@@ -213,6 +246,7 @@
 
 (define-domain-operation "associations" "resolve" :read (session &key cluster account user partition)
   "Return exact submission association candidates, with an unpartitioned fallback."
+  (:required (:cluster :user))
   (identity-name cluster)
   (identity-name user)
   (let* ((account (or account (field (field (identity-user session user) :default) :account)))
@@ -238,14 +272,19 @@
           "limits" (identity-project row :max :min)))
 
 (define-domain-operation "associations" "limits" :read (session &key cluster account user partition id)
+  "Show configured limits by cluster and account or ID."
+  (:required (:cluster))
   (map 'vector #'identity-configured-limits
        (identity-exact-associations session cluster account user partition :id id :local-limits t)))
 
 (define-domain-operation "associations" "effective-limits" :read (session &key cluster account user partition id)
+  "Unsupported in v0.0.44: limit inheritance sources are unavailable."
   (declare (ignore cluster account user partition id))
   (unsupported "v0.0.44 does not identify the inheritance source of each effective association limit."))
 
 (define-domain-operation "associations" "usage" :read (session &key cluster account user partition id usage-start usage-end)
+  "Report usage by cluster and account or ID."
+  (:required (:cluster))
   (map 'vector (lambda (row) (object "association" (identity-association-key row)
                                    "accounting" (items row :accounting)))
        (identity-exact-associations session cluster account user partition :id id
@@ -256,6 +295,8 @@
           "qos" (items row :qos) "default_qos" (field (field row :default) :qos)))
 
 (define-domain-operation "associations" "qos" :read (session &key cluster account user partition id raw)
+  "List QoS entitlements by cluster and account or ID."
+  (:required (:cluster))
   (map 'vector #'identity-association-qos
        (identity-exact-associations session cluster account user partition :id id :raw-qos raw)))
 
@@ -266,21 +307,29 @@
     (identity-post session #'slurm:slurmdb-v0044-post-associations "associations" body)))
 
 (define-domain-operation "associations" "create" :write (session &key cluster account user partition comment)
+  "Create a cluster account or user association."
+  (:required (:cluster :account))
   (apply #'identity-association-post session cluster account user partition
          (when comment (list "comment" comment))))
 
 (define-domain-operation "associations" "set-defaults" :write (session &key cluster account user partition)
+  "Set a user's default association."
+  (:required (:cluster :account :user))
   ;; Changing default QoS is a policy change and belongs in SET-QOS.
   (identity-name user)
   (identity-one (identity-exact-associations session cluster account user partition))
   (identity-association-post session cluster account user partition "is_default" t))
 
 (define-domain-operation "associations" "set-limits" :admin (session &key cluster account user partition max min)
+  "Change minimum or maximum association limits."
+  (:required (:cluster :account))
   (unless (or max min) (error "Specify max or min limits."))
   (apply #'identity-association-post session cluster account user partition
          (append (when max (list "max" max)) (when min (list "min" min)))))
 
 (define-domain-operation "associations" "set-shares" :admin (session &key cluster account user partition shares)
+  "Set raw fair-share weight for an association."
+  (:required (:cluster :account :shares))
   (check-type shares (integer 0 *))
   (identity-association-post session cluster account user partition "shares_raw" shares))
 
@@ -291,6 +340,8 @@
 
 (define-domain-operation "associations" "set-qos" :admin
     (session &key cluster account user partition (qos nil qos-p) default-qos)
+  "Change QoS entitlements or the default QoS."
+  (:required (:cluster :account))
   (unless (or qos-p default-qos) (error "Specify QoS entitlements or a default QoS."))
   (apply #'identity-association-post session cluster account user partition
          (append (when qos-p (list "qos" (identity-name-vector qos)))
@@ -302,12 +353,18 @@
   (identity-association-post session cluster account nil nil "parent_account" parent))
 
 (define-domain-operation "associations" "set-parent" :admin (session &key cluster account parent)
+  "Set an account's parent on one cluster."
+  (:required (:cluster :account :parent))
   (identity-set-parent session cluster account parent))
 
 (define-domain-operation "accounts" "move" :admin (session &key cluster name parent)
+  "Move an account under another parent on one cluster."
+  (:required (:cluster :name :parent))
   (identity-set-parent session cluster name parent))
 
 (define-domain-operation "associations" "delete" :admin (session &key cluster id)
+  "Delete one association by cluster and ID."
+  (:required (:cluster :id))
   ;; Never turn omitted dimensions or an empty selection into a bulk delete.
   (identity-id id)
   (identity-name cluster)
@@ -332,15 +389,23 @@
             'vector)))
 
 (define-domain-operation "users" "associations" :read (session &key name cluster)
+  "List a user's associations."
+  (:required (:name))
   (identity-user-associations session name cluster))
 
 (define-domain-operation "users" "accounts" :read (session &key name cluster)
+  "List distinct account memberships by cluster."
+  (:required (:name))
   (identity-distinct-memberships (identity-user-associations session name cluster) :account))
 
 (define-domain-operation "users" "qos" :read (session &key name cluster)
+  "Show a user's QoS entitlements by association."
+  (:required (:name))
   (map 'vector #'identity-association-qos (identity-user-associations session name cluster)))
 
 (define-domain-operation "users" "details" :read (session &key name cluster)
+  "Show user defaults, associations and accounts."
+  (:required (:name))
   (let* ((user (identity-user session name))
          (associations (identity-user-associations session name cluster)))
     (object "user" user "defaults" (field user :default) "associations" associations
@@ -353,12 +418,18 @@
                                    (or (null cluster) (equal cluster (field row :cluster)))))))
 
 (define-domain-operation "accounts" "members" :read (session &key name cluster)
+  "List account members by cluster."
+  (:required (:name))
   (identity-distinct-memberships (identity-account-associations session name cluster) :user))
 
 (define-domain-operation "accounts" "coordinators" :read (session &key name)
+  "List an account's coordinators."
+  (:required (:name))
   (items (identity-account session name :with-coords t) :coordinators))
 
 (define-domain-operation "accounts" "details" :read (session &key name cluster)
+  "Show account associations, limits, members and coordinators."
+  (:required (:name))
   (let* ((account (identity-account session name :with-coords t))
          (rows (identity-account-associations session name cluster :local-limits t)))
     (object "account" account "associations" rows
@@ -397,6 +468,7 @@
 
 (define-domain-operation "accounts" "tree" :read (session &key cluster)
   "Return a cluster-scoped forest. Missing parents are visible in the root records."
+  (:required (:cluster))
   (multiple-value-bind (rows index children) (identity-account-hierarchy session cluster)
     (labels ((subtree (row)
                (object "account" (field row :account) "association" row
@@ -406,6 +478,8 @@
            (filter-items rows (lambda (row) (not (gethash (field row :parent_account) index))))))))
 
 (define-domain-operation "accounts" "children" :read (session &key cluster name recursive)
+  "List child accounts or all descendants."
+  (:required (:cluster :name))
   (identity-name name)
   (multiple-value-bind (rows index children) (identity-account-hierarchy session cluster)
     (declare (ignore rows index))
@@ -416,6 +490,8 @@
       (coerce (descendants name) 'vector))))
 
 (define-domain-operation "accounts" "ancestors" :read (session &key cluster name)
+  "Trace an account's parent chain."
+  (:required (:cluster :name))
   (identity-name name)
   (multiple-value-bind (rows index) (identity-account-hierarchy session cluster)
     (declare (ignore rows))
@@ -424,8 +500,10 @@
                   while record unless initial collect record)
             'vector)))
 
+(defparameter *identity-job-sources* '(:controller :accounting))
+
 (defun identity-jobs (session source values historical-key controller-key &key start-time end-time)
-  (let* ((source (choice source '(:controller :accounting)))
+  (let* ((source (choice source *identity-job-sources*))
          (server-filter (format nil "~{~a~^,~}" values))
          (key (if (eq source :controller) controller-key historical-key)))
     (filter-items
@@ -441,10 +519,13 @@
      (lambda (job) (member (field job key) values :test #'equal)))))
 
 (define-domain-operation "users" "jobs" :read (session &key names source start-time end-time)
+  "List user jobs. Time filters require accounting."
+  (:required (:names :source) :choices (list :source *identity-job-sources*))
   (identity-jobs session source (mapcar #'identity-name (selection names)) :user :user_name
                  :start-time start-time :end-time end-time))
 
 (define-domain-operation "qos" "list" :read (session &key description with-deleted preempt-mode)
+  "List QoS policies with optional filters."
   (items (request session #'slurm:slurmdb-v0044-get-qos :description description
                   :include-deleted-qos (identity-query-flag with-deleted) :preempt-mode preempt-mode) :qos))
 
@@ -462,27 +543,34 @@
                      selector))))
 
 (define-domain-operation "qos" "get" :read (session &key names ids with-deleted)
+  "Get QoS records by names or IDs."
   (unless (or names ids) (error "Specify QoS names or IDs."))
   (batch (append (when names (mapcar #'identity-name (selection names)))
                  (when ids (mapcar #'identity-id (selection ids))))
          (lambda (selector) (identity-qos-rows session selector with-deleted))))
 
 (define-domain-operation "qos" "limits" :read (session &key name id)
+  "Show QoS limits by name or ID."
   (unless (or (and name (null id)) (and id (null name))) (error "Specify one QoS name or ID."))
   (map 'vector (lambda (row) (identity-project row :id :name :limits))
        (identity-qos-rows session (or name id) nil)))
 
 (define-domain-operation "qos" "associations" :read (session &key name cluster)
+  "Find associations with a named QoS."
+  (:required (:name))
   (identity-name name)
   (filter-items (identity-association-rows session :cluster cluster :qos name)
                 (lambda (row) (and (or (null cluster) (equal cluster (field row :cluster)))
                                    (find name (items row :qos) :test #'equal)))))
 
 (define-domain-operation "qos" "jobs" :read (session &key names source start-time end-time)
+  "List jobs for named QoS policies. Time filters require accounting."
+  (:required (:names :source) :choices (list :source *identity-job-sources*))
   (identity-jobs session source (mapcar #'identity-name (selection names)) :qos :qos
                  :start-time start-time :end-time end-time))
 
 (define-domain-operation "qos" "preemption" :read (session &key name id)
+  "Inspect preemption settings by QoS name or ID."
   (unless (or (and name (null id)) (and id (null name))) (error "Specify one QoS name or ID."))
   (map 'vector (lambda (row) (identity-project row :id :name :preempt))
        (identity-qos-rows session (or name id) nil)))
@@ -500,22 +588,32 @@
 
 (define-domain-operation "qos" "create" :admin
     (session &key name description flags limits preempt priority usage-factor usage-threshold)
+  "Create a named QoS policy."
+  (:required (:name))
   (apply #'identity-qos-post session name
          (identity-qos-properties description flags limits preempt priority usage-factor usage-threshold)))
 
 (define-domain-operation "qos" "update" :admin
     (session &key name description flags limits preempt priority usage-factor usage-threshold)
+  "Update a named QoS policy."
+  (:required (:name))
   (let ((properties (identity-qos-properties description flags limits preempt priority usage-factor usage-threshold)))
     (unless properties (error "Specify at least one QoS change."))
     (identity-one (identity-qos-rows session name nil))
     (apply #'identity-qos-post session name properties)))
 
 (define-domain-operation "qos" "set-limits" :admin (session &key name limits)
+  "Set limits on an existing QoS."
+  (:required (:name :limits))
   (unless limits (error "Specify QoS limits."))
   (identity-one (identity-qos-rows session name nil))
   (identity-qos-post session name "limits" limits))
 
+(defparameter *preemption-modes* '(:disabled :suspend :requeue :cancel :gang))
+
 (define-domain-operation "qos" "set-preemption" :admin (session &key name (targets nil targets-p) mode exempt-time)
+  "Change preemption targets, modes or exempt time."
+  (:required (:name) :choices (list :mode *preemption-modes*))
   (let ((preempt (object)))
     (when targets-p (setf (gethash "list" preempt) (identity-name-vector targets)))
     (when mode
@@ -525,7 +623,7 @@
         (unless modes (invalid "Specify at least one preemption mode."))
         (setf (gethash "mode" preempt)
               (map 'vector (lambda (value)
-                             (identity-choice value '("DISABLED" "SUSPEND" "REQUEUE" "CANCEL" "GANG")))
+                             (identity-choice value (mapcar #'symbol-name *preemption-modes*)))
                    modes))))
     (when exempt-time (setf (gethash "exempt_time" preempt) exempt-time))
     (identity-required-change preempt)
@@ -533,5 +631,7 @@
     (identity-qos-post session name "preempt" preempt)))
 
 (define-domain-operation "qos" "delete" :admin (session &key names)
+  "Delete QoS policies by name."
+  (:required (:names))
   (batch (mapcar #'identity-name (selection names))
          (lambda (name) (request session #'slurm:slurmdb-v0044-delete-single-qos name))))

@@ -26,10 +26,12 @@
          :shares))
 
 (define-domain-operation "fairshare" "list" :read (session &key accounts users)
+  "List controller fair-share records, optionally filtered by account or user."
   (request session #'slurm:slurm-v0044-get-shares
            :accounts (acct-names accounts) :users (acct-names users)))
 
 (define-domain-operation "fairshare" "get" :read (session &key accounts users)
+  "Get fair-share records for explicit accounts or users."
   (unless (or accounts users) (invalid "Select accounts or users explicitly."))
   (fairshare-list session :accounts accounts :users users))
 
@@ -64,6 +66,7 @@
          records)))
 
 (define-domain-operation "fairshare" "tree" :read (session &key accounts users)
+  "Build an association tree from reported fair-share records."
   (object "associations" (share-tree (share-records session accounts users))))
 
 (defun share-measurements (record)
@@ -75,10 +78,12 @@
           "factor" (field (field record "fairshare") "factor")))
 
 (define-domain-operation "fairshare" "compare" :read (session &key accounts users)
+  "Compare normalized usage, shares and factors for accounts or users."
   (unless (or accounts users) (invalid "Select accounts or users to compare."))
   (map 'vector #'share-measurements (share-records session accounts users)))
 
 (define-domain-operation "fairshare" "summary" :read (session &key accounts users)
+  "Summarize reported shares and association counts."
   (let* ((reply (fairshare-list session :accounts accounts :users users))
          (shares (field reply "shares"))
          (records (items shares :shares)))
@@ -88,16 +93,21 @@
             "associations" (share-tree records))))
 
 (define-domain-operation "wckeys" "get" :read (session &key ids)
+  "Fetch workload characterization keys by numeric ID."
+  (:required (:ids))
   (batch (mapcar #'acct-positive-id (selection ids))
          (lambda (id) (request session #'slurm:slurmdb-v0044-get-wckey id))))
 
 (define-domain-operation "wckeys" "list" :read
     (session &key cluster user name)
+  "List workload characterization keys by cluster, user or name."
   (request session #'slurm:slurmdb-v0044-get-wckeys
            :cluster (acct-names cluster) :user (acct-names user) :name (acct-names name)))
 
 (define-domain-operation "wckeys" "usage" :read
     (session &key start end cluster user name)
+  "Query recorded usage by cluster, user or key name for a Unix time window."
+  (:required (:start :end))
   (acct-window start end)
   (unless (or cluster user name) (invalid "Select a cluster, user, or WCKey."))
   (request session #'slurm:slurmdb-v0044-get-wckeys :with-usage ""
@@ -105,6 +115,8 @@
            :user (acct-names user) :name (acct-names name)))
 
 (define-domain-operation "wckeys" "create" :write (session &key name cluster user)
+  "Register a workload key for one user on one cluster."
+  (:required (:name :cluster :user))
   ;; POST is add-or-update on the server. Send only the explicit identity,
   ;; never IDs, usage, flags, defaults or a caller-supplied request object.
   (request session #'slurm:slurmdb-v0044-post-wckeys
@@ -113,21 +125,29 @@
                                                   "user" (acct-name user))))))
 
 (define-domain-operation "wckeys" "update" :write (session &key id)
+  "Unsupported in v0.0.44: no mutable workload key properties."
+  (:required (:id))
   (acct-positive-id id)
   (unsupported "v0.0.44 does not document mutable WCKey properties separate from identity, deletion and accounting usage."))
 
 (define-domain-operation "wckeys" "delete" :admin (session &key ids)
+  "Delete workload keys by numeric ID."
+  (:required (:ids))
   (batch (mapcar #'acct-positive-id (selection ids))
          (lambda (id) (request session #'slurm:slurmdb-v0044-delete-wckey id))))
 
 (define-domain-operation "clusters" "get" :read (session &key names)
+  "Get cluster registrations by name."
+  (:required (:names))
   (batch (mapcar #'acct-name (selection names))
          (lambda (name) (request session #'slurm:slurmdb-v0044-get-cluster name))))
 
 (define-domain-operation "clusters" "list" :read (session &key update-time)
+  "List cluster registrations, optionally since a timestamp."
   (request session #'slurm:slurmdb-v0044-get-clusters :update-time update-time))
 
 (define-domain-operation "clusters" "federations" :read (session)
+  "List registrations flagged for federation membership."
   ;; The flag does not disclose the federation name or peer membership.
   (object "source" "accounting_registration"
           "federation_names" nil
@@ -137,6 +157,7 @@
 
 (define-domain-operation "clusters" "usage" :read (session &key names start end)
   "Request recorded usage; v0.0.44 does not define a portable rollup field in the reply."
+  (:required (:names :start :end))
   (acct-window start end)
   (batch (mapcar #'acct-name (selection names))
          (lambda (name)
@@ -146,8 +167,10 @@
                     :with-usage "" :usage-start start :usage-end end))))
 
 (define-domain-operation "clusters" "summary" :read (session &key controller-sessions)
-  "Summarize database registrations. Optionally ping an explicit hash of registered names to controller sessions.
+  "Summarize database registrations.
+Optionally ping an explicit hash of registered names to controller sessions.
 The mapping is the caller's assertion. A ping does not authenticate the accounting name."
+  (:lisp-only (:controller-sessions))
   (let ((names nil) (sessions (make-hash-table :test #'equal)))
     (when controller-sessions
       (unless (hash-table-p controller-sessions)
@@ -175,10 +198,14 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
                                          (request (gethash name sessions) #'slurm:slurm-v0044-get-ping)))))))))
 
 (define-domain-operation "clusters" "register" :admin (session &key name)
+  "Register a cluster by name in accounting."
+  (:required (:name))
   (request session #'slurm:slurmdb-v0044-post-clusters
            :body (object "clusters" (vector (object "name" (acct-name name))))))
 
 (define-domain-operation "clusters" "update" :admin (session &key name host port nodes)
+  "Update controller or node information in a cluster registration."
+  (:required (:name))
   (unless (or host port nodes) (invalid "Select a registration property to update."))
   (when (and port (not (typep port '(integer 1 65535)))) (invalid "Invalid controller port."))
   (when (and nodes (not (and (stringp nodes) (plusp (length nodes)))))
@@ -194,10 +221,14 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
              :body (object "clusters" (vector record)))))
 
 (define-domain-operation "clusters" "delete" :admin (session &key names)
+  "Delete cluster registrations by name."
+  (:required (:names))
   (batch (mapcar #'acct-name (selection names))
          (lambda (name) (request session #'slurm:slurmdb-v0044-delete-cluster name))))
 
 (define-domain-operation "instances" "get" :read (session &key ids cluster)
+  "Fetch accounting records by instance ID."
+  (:required (:ids))
   (batch (mapcar #'acct-name (selection ids))
          (lambda (id)
            (request session #'slurm:slurmdb-v0044-get-instance
@@ -205,6 +236,7 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
 
 (define-domain-operation "instances" "list" :read
     (session &key cluster node-list instance-type instance-id start end)
+  "List instance records, optionally within a Unix time window."
   (when (or start end) (acct-window start end))
   (when node-list (check-type node-list string))
   (request session #'slurm:slurmdb-v0044-get-instances :cluster (acct-names cluster)
@@ -213,6 +245,8 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
 
 (define-domain-operation "instances" "history" :read
     (session &key cluster node-list instance-type instance-id start end)
+  "Query instance records within a Unix time window."
+  (:required (:start :end))
   (acct-window start end)
   (instances-list session :cluster cluster :node-list node-list :instance-type instance-type
                   :instance-id instance-id :start start :end end))
@@ -224,6 +258,8 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
 
 (define-domain-operation "instances" "summary" :read
     (session &key cluster node-list instance-type instance-id start end)
+  "Count instance records and sum known lifetimes in seconds."
+  (:required (:start :end))
   (let* ((records (items (instances-history session :cluster cluster :node-list node-list
                                            :instance-type instance-type :instance-id instance-id
                                            :start start :end end) :instances))
@@ -235,10 +271,12 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
 
 
 (define-domain-operation "accounting" "export" :read (session)
+  "Export accounting configuration collections."
   (request session #'slurm:slurmdb-v0044-get-config))
 
 (define-domain-operation "accounting" "import" :admin (session &key config)
   "Load explicitly selected accounting configuration collections."
+  (:required (:config))
   (unless (and (hash-table-p config) (plusp (hash-table-count config)))
     (invalid "Select nonempty configuration collections to import."))
   (maphash (lambda (key value)
@@ -251,6 +289,7 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
 
 (define-domain-operation "accounting" "job_usage" :read (session &key ids)
   "Retrieve accounting job envelopes, including any reported steps and CPU time."
+  (:required (:ids))
   (batch (mapcar #'acct-positive-id (selection ids))
          (lambda (id) (request session #'slurm:slurmdb-v0044-get-job id))))
 
@@ -326,6 +365,11 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
 
 (defparameter *acct-metrics* '(:job-count :cpu-hours :wait-seconds :run-seconds :cpu-efficiency))
 (defparameter *acct-dimensions* '(:user :account :partition :qos :cluster :wckey))
+(defparameter *acct-aggregations* '(:sum :mean :min :max :count :percentile))
+(defparameter *acct-time-choices*
+  (list :group-by *acct-dimensions* :aggregation *acct-aggregations*))
+(defparameter *acct-query-choices*
+  (list* :measurement *acct-metrics* *acct-time-choices*))
 
 (defun acct-key-string (keyword) (string-downcase (symbol-name keyword)))
 
@@ -361,7 +405,7 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
 (defun acct-quantify (session start end user account partition qos cluster wckey
                       measurement group-by aggregation percentile &optional bucket-seconds)
   (let ((metric (acct-metric measurement)) (dimensions (acct-group-dimensions group-by))
-        (aggregation (choice aggregation '(:sum :mean :min :max :count :percentile))))
+        (aggregation (choice aggregation *acct-aggregations*)))
     (when (and (eq aggregation :percentile) (not (typep percentile '(integer 0 100))))
       (invalid "Percentile aggregation requires an integer percentile from 0 to 100."))
     (multiple-value-bind (jobs duplicates excluded)
@@ -401,30 +445,38 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
 (define-domain-operation "accounting" "usage" :read
     (session &key start end user account partition qos cluster wckey
                   (measurement :cpu-hours) group-by (aggregation :sum) percentile)
-  "Measure jobs starting in [START, END). CPU hours use full recorded CPU time only for jobs ending by END."
+  "Measure jobs starting in [START, END).
+CPU hours use full recorded CPU time only for jobs ending by END."
+  (:required (:start :end) :choices *acct-query-choices*)
   (acct-quantify session start end user account partition qos cluster wckey
                  measurement group-by aggregation percentile))
 
 (define-domain-operation "accounting" "aggregate" :read
     (session &key start end user account partition qos cluster wckey
                   (measurement :job-count) group-by (aggregation :sum) percentile)
+  "Aggregate a job measurement by selected dimensions."
+  (:required (:start :end) :choices *acct-query-choices*)
   (acct-quantify session start end user account partition qos cluster wckey
                  measurement group-by aggregation percentile))
 
 (define-domain-operation "accounting" "efficiency" :read
     (session &key start end user account partition qos cluster wckey group-by)
   "Mean of per-job CPU-time / (allocated CPUs * elapsed seconds), as a fraction."
+  (:required (:start :end) :choices (list :group-by *acct-dimensions*))
   (acct-quantify session start end user account partition qos cluster wckey
                  :cpu-efficiency group-by :mean nil))
 
 (define-domain-operation "accounting" "wait_times" :read
     (session &key start end user account partition qos cluster wckey group-by (aggregation :mean) percentile)
   "Measure seconds from recorded eligibility to start."
+  (:required (:start :end) :choices *acct-time-choices*)
   (acct-quantify session start end user account partition qos cluster wckey
                  :wait-seconds group-by aggregation percentile))
 
 (define-domain-operation "accounting" "run_times" :read
     (session &key start end user account partition qos cluster wckey group-by (aggregation :mean) percentile)
+  "Summarize recorded job run times in seconds."
+  (:required (:start :end) :choices *acct-time-choices*)
   (acct-quantify session start end user account partition qos cluster wckey
                  :run-seconds group-by aggregation percentile))
 
@@ -432,6 +484,7 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
     (session &key start end user account partition qos cluster wckey bucket-seconds
                   (measurement :job-count) group-by (aggregation :sum) percentile)
   "Group observed samples by job start, not interval consumption. Empty buckets are omitted."
+  (:required (:start :end :bucket-seconds) :choices *acct-query-choices*)
   (unless (typep bucket-seconds '(integer 1)) (invalid "BUCKET-SECONDS must be a positive integer."))
   (acct-quantify session start end user account partition qos cluster wckey
                  measurement group-by aggregation percentile bucket-seconds))
@@ -439,6 +492,7 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
 (define-domain-operation "accounting" "outcomes" :read
     (session &key start end user account partition qos cluster wckey)
   "Count recorded state vectors and exit statuses for the job-start cohort."
+  (:required (:start :end))
   (multiple-value-bind (jobs duplicates excluded)
       (acct-job-cohort session start end user account partition qos cluster wckey)
     (let ((counts (make-hash-table :test #'equal)) (keys nil))
