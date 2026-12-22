@@ -2,6 +2,14 @@
 
 A Common Lisp client for Slurm REST ~v0.0.44~, tested on SBCL. The generated API contains all 66 operations and 166 named component schemas in [[file:openapi.json][openapi.json]]. The library uses Dexador, QURI, and YASON.
 
+* A note on Slurm REST API Version Support
+
+This client was built against the current version of Slurm used by TrinityX. Their version is currently using API version v0.0.44, which is a few behind the most current API version v0.0.46. Implementations for .45 and .46 are planned, but if you'd like to implement them yourself please feel fre to open up a PR!
+
+* A note about development
+
+This client was built based on the OpenAPI-generated spec that comes from slurmrestd. All code was AI-generated, and while we attempted to keep the code thin it is very new and will likely contain at least a little slop. This project is very new and the code has not been closely scrutinized. If you see something that makes you say, "Wow, that looks bad!" feel free to let us know!
+
 * Load and use
 
 With the dependencies available to ASDF (for example, through Quicklisp), load the system from this checkout:
