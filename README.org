@@ -8,7 +8,7 @@ With the dependencies available to ASDF (for example, through Quicklisp), load t
 
 #+begin_src lisp
 (require :asdf)
-(asdf:load-asd #P"/path/to/slurmrest/cl-slurm-rest/cl-slurm-rest.asd")
+(asdf:load-asd #P"/path/to/cl-slurm-rest/cl-slurm-rest.asd")
 (asdf:load-system "cl-slurm-rest")
 #+end_src
 
@@ -124,16 +124,16 @@ The second value is a vector of successful request observations with Unix-second
 Use SBCL with the same ASDF dependencies as the library. From the repository root:
 
 #+begin_src sh
-sh cl-slurm-rest/slurm --help
-sh cl-slurm-rest/slurm operations list --class read
-sh cl-slurm-rest/slurm --raw jobs get --args '{"ids":["1234_2"],"source":"combined"}'
-sh cl-slurm-rest/slurm --human-readable nodes list
-sh cl-slurm-rest/slurm --human-readable --max-bytes 2048 system health --args '{"format":"gateway-compact"}'
+sh ./slurm --help
+sh ./slurm operations list --class read
+sh ./slurm --raw jobs get --args '{"ids":["1234_2"],"source":"combined"}'
+sh ./slurm --human-readable nodes list
+sh ./slurm --human-readable --max-bytes 2048 system health --args '{"format":"gateway-compact"}'
 #+end_src
 
 For requests, set ~SLURM_BASE_URL~ to the REST base URL (optionally including a gateway prefix, but no route or version). Set ~SLURM_AUTH~ to ~gateway-mtls~ (default), ~direct-jwt~, or ~none~. For mTLS set ~SLURM_CERT_FILE~ and ~SLURM_KEY_FILE~. For direct JWT supply ~SLURM_JWT~ in the environment. ~SLURM_JWT_SCHEME~ is ~slurm~ (default) or ~bearer~. ~SLURM_USER~ is optional for the ~slurm~ scheme. For either HTTPS profile, use ~SLURM_CA_FILE~ to override the default trust store. The library also accepts a JWT provider function and explicit trusted loopback HTTP for direct JWT.
 
-Omit ~--args~ for operations with no arguments. Otherwise supply one JSON object using the keys from ~operations list~. Put ~--allow-admin~ before the domain to confirm an administrative operation, for example ~sh cl-slurm-rest/slurm --allow-admin system reconfigure~. This flag does not grant Slurm privileges, and destructive operations that select targets still require explicit scope. Ordinary job cancellation resolves criteria before writing and caps the selection at 20 jobs.
+Omit ~--args~ for operations with no arguments. Otherwise supply one JSON object using the keys from ~operations list~. Put ~--allow-admin~ before the domain to confirm an administrative operation, for example ~sh ./slurm --allow-admin system reconfigure~. This flag does not grant Slurm privileges, and destructive operations that select targets still require explicit scope. Ordinary job cancellation resolves criteria before writing and caps the selection at 20 jobs.
 
 Read one S-expression on stdout by default. Put ~--raw~ (JSON) or ~--human-readable~ (Markdown) before the domain, including for ~operations list~. The raw JSON value is wrapped as ~{"result": ..., "observations": [...]}~ when observations are available. Diagnostics go to stderr. Exit status: ~0~ success, ~1~ operation failure, ~2~ invalid command, argument or session configuration, ~3~ partial failure. A successful health query can report a service as down. Check the returned states as well as the exit status.
 
@@ -154,8 +154,8 @@ In your global Autolith ~init.lisp~, register the client ASD before declaring th
 
 #+begin_src lisp
 (in-package :autolith)
-(asdf:load-asd #P"/path/to/slurmrest/cl-slurm-rest/cl-slurm-rest.asd")
-(declare-lode :system "slurm" :source '(:file "/path/to/slurmrest/cl-slurm-rest/"))
+(asdf:load-asd #P"/path/to/cl-slurm-rest/cl-slurm-rest.asd")
+(declare-lode :system "slurm" :source '(:file "/path/to/cl-slurm-rest/"))
 #+end_src
 
 Restart Autolith and enter ~(slurm-status)~ to check the configuration offline. For a previously disabled installation, call ~lode.activate~ with ~system~ set to ~slurm~. Use ~lode.deactivate~ to disable it across restarts.

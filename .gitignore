@@ -31,7 +31,7 @@ certs/
 
 # Live exports and diagnostics. Keep the pinned generator schema in Git.
 openapi*.json
-!/cl-slurm-rest/openapi.json
+!/openapi.json
 snapshots/
 captures/
 *.log
