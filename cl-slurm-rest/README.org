@@ -56,6 +56,23 @@ For ~:auth :direct-jwt~, supply exactly one of ~:jwt~ and ~:token-provider~. The
 
 Use ~:connect-timeout~ and ~:read-timeout~ to configure session timeouts. For curl GETs the first limits connection setup and their sum limits the entire transfer. A failed or empty token-provider result signals ~slurm:credential-error~ before sending a request. TLS setup or verification failures signal ~slurm:tls-error~ when the backend identifies them as such. A TLS alert during a curl read can instead surface as a generic ~slurm:transport-error~.
 
+* Health monitoring
+
+Use ~cl-slurm-rest/monitor~ for a small JSON report. Supply an existing session and choose the ping format for the site. The default is ~:native~ for Slurm's ~pings~ array. For a gateway with a top-level ~responding~ field:
+
+#+begin_src lisp
+(asdf:load-system "cl-slurm-rest/monitor")
+(slurm-monitor:health *gateway* :format :gateway-compact)
+#+end_src
+
+Expect one controller GET and one accounting GET. To reuse a saved version-1 ~system.health~ wrapper snapshot offline, call ~(slurm-monitor:render-health snapshot)~ instead.
+
+#+begin_example
+{"version":1,"operation":"slurm.health","status":"partial","services":[{"service":"controller","timestamp":1797965257,"state":"down"},{"service":"accounting","error":"authorization"}]}
+#+end_example
+
+Read ~status~ as observation completeness: ~ok~ for two successful observations, ~partial~ for one and ~failed~ for neither. Each observed service has a Unix timestamp in seconds and a state (~up~, ~mixed~ or ~down~). An unobserved service has an error code instead. A failure affecting the entire call, such as missing configuration, has a top-level ~error~. The 4096-byte UTF-8 limit applies to the JSON report, not to upstream responses.
+
 * Domain wrapper
 
 Load ~cl-slurm-rest/wrapper~ to work with named domain operations rather than REST routes. The library and CLI use the same registry of ~read~, ~write~, and ~admin~ operations. The class describes the effect of the operation, not the permission Slurm requires.
@@ -171,6 +188,7 @@ For tests or a different HTTP implementation, supply ~:transport~ to ~make-clien
 (asdf:test-system "cl-slurm-rest/workflows")
 (asdf:test-system "cl-slurm-rest/wrapper")
 (asdf:test-system "cl-slurm-rest/wrapper/cli")
+(asdf:test-system "cl-slurm-rest/monitor")
 
 (asdf:load-system "cl-slurm-rest/generator")
 (let ((source (with-output-to-string (stream)
