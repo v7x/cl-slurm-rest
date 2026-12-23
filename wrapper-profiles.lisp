@@ -54,7 +54,7 @@ TRANSPORT, if supplied, must be a trusted transport or a test fixture."
   (handler-case
       (let ((path (or (quri:uri-path (quri:uri url)) "")))
         (loop for part in (uiop:split-string (quri:url-decode path) :separator "/")
-              never (or (member part '("slurm" "slurmdb" "openapi") :test #'string-equal)
+              never (or (member part '("slurm" "slurmdb" "openapi" "openapi.json") :test #'string-equal)
                         (and (> (length part) 1) (char-equal #\v (char part 0))
                              (digit-char-p (char part 1)) (find #\. part)))))
     (error () nil)))

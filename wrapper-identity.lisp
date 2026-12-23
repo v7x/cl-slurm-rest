@@ -15,11 +15,10 @@
     (invalid "Expected a positive 32-bit Slurm ID."))
   value)
 
-(defun identity-query-flag (value)
-  ;; v0.0.44 declares these flags as presence-only string parameters.
-  (cond ((or (eq value t) (eq value slurm:json-true) (equal value "")) "")
-        ((or (null value) (eq value slurm:json-false)) nil)
-        (t (invalid "Expected a boolean query flag."))))
+(defun identity-filter (value &optional (validate #'identity-name))
+  "Encode one or more identifiers for a CSV query filter, never a path or mutation."
+  (when value
+    (format nil "~{~a~^,~}" (mapcar validate (selection value)))))
 
 (defun identity-choice (value choices)
   (or (and (stringp value) (find value choices :test #'string-equal))
@@ -51,20 +50,23 @@
   (batch (mapcar #'identity-name (selection names))
          (lambda (name)
            (identity-named (items (request session #'slurm:slurmdb-v0044-get-user name
-                                           :with-assocs (identity-query-flag with-assocs)
-                                           :with-coords (identity-query-flag with-coords)
-                                           :with-wckeys (identity-query-flag with-wckeys)
-                                           :with-deleted (identity-query-flag with-deleted)) :users)
+                                           :with-assocs (query-flag with-assocs)
+                                           :with-coords (query-flag with-coords)
+                                           :with-wckeys (query-flag with-wckeys)
+                                           :with-deleted (query-flag with-deleted)) :users)
                            name))))
 
-(define-domain-operation "users" "list" :read (session &key admin-level default-account default-wckey with-assocs with-coords with-wckeys with-deleted)
+(define-domain-operation "users" "list" :read
+    (session &key admin-level default-account default-wckey with-assocs with-coords with-wckeys
+                  with-deleted without-defaults)
   "Filter users by administration level, default account or workload key."
   (items (request session #'slurm:slurmdb-v0044-get-users :admin-level admin-level
                   :default-account default-account :default-wckey default-wckey
-                  :with-assocs (identity-query-flag with-assocs)
-                  :with-coords (identity-query-flag with-coords)
-                  :with-wckeys (identity-query-flag with-wckeys)
-                  :with-deleted (identity-query-flag with-deleted)) :users))
+                  :with-assocs (query-flag with-assocs)
+                  :with-coords (query-flag with-coords)
+                  :with-wckeys (query-flag with-wckeys)
+                  :with-deleted (query-flag with-deleted)
+                  :without-defaults (query-flag without-defaults)) :users))
 
 (define-domain-operation "users" "create" :write (session &key name default-account default-wckey)
   "Register a user with optional defaults."
@@ -84,15 +86,24 @@
     (when default-wckey (setf (gethash "wckey" defaults) (identity-name default-wckey)))
     (identity-user-post session name "default" (identity-required-change defaults))))
 
+(defun identity-association-condition (names clusters comment)
+  ;; Only descriptive metadata belongs on ordinary conditional creates.
+  (let ((conditions (object "accounts" (map 'vector #'identity-name (selection names))
+                            "clusters" (map 'vector #'identity-name (selection clusters)))))
+    (when comment
+      (unless (stringp comment) (invalid "Expected an association comment string."))
+      (setf (gethash "association" conditions) (object "comment" comment)))
+    conditions))
+
 (define-domain-operation "users" "create-with-associations" :write
-    (session &key names accounts clusters partitions default-account default-wckey)
+    (session &key names accounts clusters partitions default-account default-wckey wckeys comment)
   "Register users and associate them with accounts on selected clusters."
   (:required (:names :accounts :clusters))
-  ;; This endpoint accepts a conditional set, not arbitrary association patches.
-  (let ((conditions (object "users" (map 'vector #'identity-name (selection names))
-                            "accounts" (map 'vector #'identity-name (selection accounts))
-                            "clusters" (map 'vector #'identity-name (selection clusters))))
+  (let ((conditions (identity-association-condition accounts clusters comment))
         (user (object)))
+    (setf (gethash "users" conditions) (map 'vector #'identity-name (selection names)))
+    (when wckeys
+      (setf (gethash "wckeys" conditions) (map 'vector #'identity-name (selection wckeys))))
     (when partitions
       (setf (gethash "partitions" conditions) (map 'vector #'identity-name (selection partitions))))
     (when default-account (setf (gethash "defaultaccount" user) (identity-name default-account)))
@@ -132,17 +143,17 @@
   (batch (mapcar #'identity-name (selection names))
          (lambda (name)
            (identity-named (items (request session #'slurm:slurmdb-v0044-get-account name
-                                           :with-assocs (identity-query-flag with-assocs)
-                                           :with-coords (identity-query-flag with-coords)
-                                           :with-deleted (identity-query-flag with-deleted)) :accounts)
+                                           :with-assocs (query-flag with-assocs)
+                                           :with-coords (query-flag with-coords)
+                                           :with-deleted (query-flag with-deleted)) :accounts)
                            name))))
 
 (define-domain-operation "accounts" "list" :read (session &key description with-assocs with-coords with-deleted)
   "List accounts, optionally including associations or coordinators."
   (items (request session #'slurm:slurmdb-v0044-get-accounts :description description
-                  :withassociations (identity-query-flag with-assocs)
-                  :withcoordinators (identity-query-flag with-coords)
-                  :deleted (identity-query-flag with-deleted))
+                  :withassociations (query-flag with-assocs)
+                  :withcoordinators (query-flag with-coords)
+                  :deleted (query-flag with-deleted))
          :accounts))
 
 (define-domain-operation "accounts" "create" :write (session &key name description organization)
@@ -153,7 +164,7 @@
 (defun identity-account (session name &key with-coords)
   (identity-one (identity-named
                  (items (request session #'slurm:slurmdb-v0044-get-account (identity-name name)
-                                 :with-coords (identity-query-flag with-coords)) :accounts) name)))
+                                  :with-coords (query-flag with-coords)) :accounts) name)))
 
 (define-domain-operation "accounts" "update" :write (session &key name description organization)
   "Update account description or organization."
@@ -165,16 +176,14 @@
                            (or organization (field existing :organization)))))
 
 (define-domain-operation "accounts" "create-with-associations" :write
-    (session &key names clusters description organization)
+    (session &key names clusters description organization comment)
   "Create accounts with associations on selected clusters."
   (:required (:names :clusters :description :organization))
   (check-type description string)
   (check-type organization string)
   (request session #'slurm:slurmdb-v0044-post-accounts-association
            :body (object "account" (object "description" description "organization" organization)
-                         "association_condition"
-                         (object "accounts" (map 'vector #'identity-name (selection names))
-                                 "clusters" (map 'vector #'identity-name (selection clusters))))))
+                         "association_condition" (identity-association-condition names clusters comment))))
 
 (define-domain-operation "accounts" "set-coordinators" :admin
     (session &key name (coordinators nil coordinators-p))
@@ -192,19 +201,22 @@
   (batch (mapcar #'identity-name (selection names))
          (lambda (name) (request session #'slurm:slurmdb-v0044-delete-account name))))
 
-(defun identity-association-rows (session &key cluster account user partition qos id
-                                             include-usage usage-start usage-end local-limits raw-qos)
+(defun identity-association-rows (session &key cluster account user partition qos id default-qos parent-account
+                                              include-usage usage-start usage-end local-limits raw-qos
+                                              with-deleted only-defaults with-subaccounts exclude-parent)
   (items (request session #'slurm:slurmdb-v0044-get-associations
-                  :cluster (and cluster (identity-name cluster))
-                  :account (and account (identity-name account))
-                  :user (and user (identity-name user))
-                  :partition (and partition (identity-name partition))
-                  :qos (and qos (identity-name qos))
-                  :id (and id (identity-id id))
-                  :include-usage (identity-query-flag include-usage)
+                  :cluster (identity-filter cluster) :account (identity-filter account)
+                  :user (identity-filter user) :partition (identity-filter partition)
+                  :qos (identity-filter qos) :id (identity-filter id #'identity-id)
+                  :default-qos (identity-filter default-qos) :parent-account (identity-filter parent-account)
+                  :include-deleted-associations (query-flag with-deleted)
+                  :filter-to-only-defaults (query-flag only-defaults)
+                  :include-sub-acct-information (query-flag with-subaccounts)
+                  :exclude-parent-id-name (query-flag exclude-parent)
+                  :include-usage (query-flag include-usage)
                   :usage-start usage-start :usage-end usage-end
-                  :exclude-limits-from-parents (identity-query-flag local-limits)
-                  :include-the-raw-qos-or-delta-qos (identity-query-flag raw-qos))
+                  :exclude-limits-from-parents (query-flag local-limits)
+                  :include-the-raw-qos-or-delta-qos (query-flag raw-qos))
          :associations))
 
 (defun identity-absent-name (value)
@@ -214,6 +226,9 @@
                                                                            include-usage usage-start usage-end)
   (identity-name cluster)
   (when (or account (null id)) (identity-name account))
+  (when id (identity-id id))
+  (when user (identity-name user))
+  (when partition (identity-name partition))
   (filter-items (identity-association-rows session :cluster cluster :account account
                                           :user user :partition partition :id id
                                           :local-limits local-limits :raw-qos raw-qos
@@ -228,9 +243,17 @@
                        (or (and id (null partition))
                            (equal partition (identity-absent-name (field row :partition))))))))
 
-(define-domain-operation "associations" "list" :read (session &key cluster account user partition qos)
-  "List associations matching the supplied filters."
-  (identity-association-rows session :cluster cluster :account account :user user :partition partition :qos qos))
+(define-domain-operation "associations" "list" :read
+    (session &key cluster account user partition qos id default-qos parent-account
+                  include-usage usage-start usage-end local-limits raw-qos
+                  with-deleted only-defaults with-subaccounts exclude-parent)
+  "List associations. Name and ID filters accept a single value or a selection."
+  (identity-association-rows session :cluster cluster :account account :user user :partition partition
+                             :qos qos :id id :default-qos default-qos :parent-account parent-account
+                             :include-usage include-usage :usage-start usage-start :usage-end usage-end
+                             :local-limits local-limits :raw-qos raw-qos :with-deleted with-deleted
+                             :only-defaults only-defaults :with-subaccounts with-subaccounts
+                             :exclude-parent exclude-parent))
 
 (define-domain-operation "associations" "get" :read (session &key cluster account user partition id)
   "Fetch exact associations by cluster and account or ID."
@@ -330,7 +353,7 @@
 (define-domain-operation "associations" "set-shares" :admin (session &key cluster account user partition shares)
   "Set raw fair-share weight for an association."
   (:required (:cluster :account :shares))
-  (check-type shares (integer 0 *))
+  (unless (typep shares '(integer 0 2147483647)) (invalid "Expected nonnegative 32-bit shares."))
   (identity-association-post session cluster account user partition "shares_raw" shares))
 
 (defun identity-name-vector (values)
@@ -372,6 +395,7 @@
   (request session #'slurm:slurmdb-v0044-delete-association :cluster cluster :id id))
 
 (defun identity-user-associations (session name cluster)
+  (when cluster (identity-name cluster))
   (let ((name (identity-name name)))
     (filter-items (identity-association-rows session :user name :cluster cluster)
                   (lambda (row) (and (equal name (field row :user))
@@ -413,6 +437,7 @@
 
 (defun identity-account-associations (session name cluster &key local-limits)
   (identity-name name)
+  (when cluster (identity-name cluster))
   (filter-items (identity-association-rows session :account name :cluster cluster :local-limits local-limits)
                 (lambda (row) (and (equal name (field row :account))
                                    (or (null cluster) (equal cluster (field row :cluster)))))))
@@ -481,6 +506,7 @@
   "List child accounts or all descendants."
   (:required (:cluster :name))
   (identity-name name)
+  (setf recursive (boolean-option recursive))
   (multiple-value-bind (rows index children) (identity-account-hierarchy session cluster)
     (declare (ignore rows index))
     (labels ((descendants (parent)
@@ -524,22 +550,23 @@
   (identity-jobs session source (mapcar #'identity-name (selection names)) :user :user_name
                  :start-time start-time :end-time end-time))
 
-(define-domain-operation "qos" "list" :read (session &key description with-deleted preempt-mode)
-  "List QoS policies with optional filters."
+(define-domain-operation "qos" "list" :read (session &key name id description with-deleted preempt-mode)
+  "List QoS policies. Name and ID filters accept a single value or a selection."
   (items (request session #'slurm:slurmdb-v0044-get-qos :description description
-                  :include-deleted-qos (identity-query-flag with-deleted) :preempt-mode preempt-mode) :qos))
+                  :name (identity-filter name) :id (identity-filter id #'identity-id)
+                  :include-deleted-qos (query-flag with-deleted) :preempt-mode preempt-mode) :qos))
 
 (defun identity-qos-rows (session selector with-deleted)
   (etypecase selector
     (integer
      (filter-items (items (request session #'slurm:slurmdb-v0044-get-qos
                                    :id (identity-id selector)
-                                   :include-deleted-qos (identity-query-flag with-deleted)) :qos)
+                                   :include-deleted-qos (query-flag with-deleted)) :qos)
                    (lambda (row) (eql selector (field row :id)))))
     (string
      (identity-named (items (request session #'slurm:slurmdb-v0044-get-single-qos
                                     (identity-name selector)
-                                    :with-deleted (identity-query-flag with-deleted)) :qos)
+                                    :with-deleted (query-flag with-deleted)) :qos)
                      selector))))
 
 (define-domain-operation "qos" "get" :read (session &key names ids with-deleted)
@@ -559,6 +586,7 @@
   "Find associations with a named QoS."
   (:required (:name))
   (identity-name name)
+  (when cluster (identity-name cluster))
   (filter-items (identity-association-rows session :cluster cluster :qos name)
                 (lambda (row) (and (or (null cluster) (equal cluster (field row :cluster)))
                                    (find name (items row :qos) :test #'equal)))))

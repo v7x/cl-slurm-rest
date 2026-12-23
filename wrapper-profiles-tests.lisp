@@ -25,7 +25,8 @@
     (let ((text (format nil "(:profile :a :profiles ((:a :base-url \"https://private.example\" ~A)))" options)))
       (assert (handler-case (progn (fixture-settings text) nil)
                 (invalid-argument (condition) (not (search "private.example" (princ-to-string condition))))))))
-  (dolist (url '("http://remote.example" "https://a/slurm/v0.0.44" "https://a/v0.0.44" "https://a/slurmdb"))
+  (dolist (url '("http://remote.example" "https://a/slurm/v0.0.44" "https://a/v0.0.44"
+                 "https://a/slurmdb" "https://a/prefix/openapi.json"))
     (let ((text (format nil "(:profile :a :profiles ((:a :base-url ~S :auth :direct-jwt :allow-loopback-http t)))" url)))
       (assert (handler-case (progn (fixture-settings text) nil) (invalid-argument () t))))))
 

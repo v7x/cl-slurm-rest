@@ -121,14 +121,23 @@
 (defun inventory-time (number)
   (inventory-require number '(integer 0 *) "Expect a nonnegative Unix timestamp."))
 
-(defun inventory-nodes (session) (items (request session #'slurm:slurm-v0044-get-nodes) :nodes))
-(defun inventory-jobs (session) (items (request session #'slurm:slurm-v0044-get-jobs) :jobs))
-(defun inventory-partitions (session) (items (request session #'slurm:slurm-v0044-get-partitions) :partitions))
-(defun inventory-reservations (session) (items (request session #'slurm:slurm-v0044-get-reservations) :reservations))
+;; Only direct reads accept incremental queries. Compositions need full snapshots.
+(defun inventory-query (updated-since &optional flags)
+  (when updated-since (inventory-time updated-since))
+  (when (and flags (not (and (stringp flags) (plusp (length flags)))))
+    (invalid "Expected query flags as a nonempty string."))
+  (append (when updated-since (list :update-time updated-since)) (when flags (list :flags flags))))
 
-(defun inventory-named-reads (session names endpoint key)
-  (batch (inventory-literals names)
-         (lambda (name) (items (request session endpoint name) key))))
+(defun inventory-nodes (session &optional updated-since flags)
+  (items (apply #'request session #'slurm:slurm-v0044-get-nodes (inventory-query updated-since flags)) :nodes))
+(defun inventory-jobs (session) (items (request session #'slurm:slurm-v0044-get-jobs) :jobs))
+(defun inventory-partitions (session &optional updated-since flags)
+  (items (apply #'request session #'slurm:slurm-v0044-get-partitions (inventory-query updated-since flags)) :partitions))
+(defun inventory-reservations (session &optional updated-since)
+  (items (apply #'request session #'slurm:slurm-v0044-get-reservations (inventory-query updated-since)) :reservations))
+
+(defun inventory-named-reads (session names endpoint key query)
+  (batch names (lambda (name) (items (apply #'request session endpoint name query) key))))
 
 (defun inventory-nonnegative (node key)
   (let ((n (field node key))) (and (integerp n) (not (minusp n)) n)))
@@ -196,15 +205,16 @@
 (defun inventory-select-nodes (nodes hostlist)
   (filter-items nodes (lambda (node) (inventory-host-match-p (field node :name) hostlist))))
 
-(define-domain-operation "nodes" "get" :read (session names)
+(define-domain-operation "nodes" "get" :read (session names &key updated-since flags)
   "Return per-expression outcomes. Pass host ranges to the controller unchanged."
   (let ((names (selection names)))
     (mapc #'inventory-host-alternatives names)
-    (batch names (lambda (name) (items (request session #'slurm:slurm-v0044-get-node name) :nodes)))))
+    (inventory-named-reads session names #'slurm:slurm-v0044-get-node :nodes (inventory-query updated-since flags))))
 
-(define-domain-operation "nodes" "list" :read (session &key state partition feature resource (minimum 1))
+(define-domain-operation "nodes" "list" :read
+    (session &key state partition feature resource (minimum 1) updated-since flags)
   "Filter controller nodes by state, partition, feature or configured resources."
-  (inventory-filter-nodes (inventory-nodes session) state partition feature resource minimum))
+  (inventory-filter-nodes (inventory-nodes session updated-since flags) state partition feature resource minimum))
 
 (define-domain-operation "nodes" "unavailable" :read (session &key partition)
   "Return nodes with observed offline, drain, failure, maintenance or transition flags."
@@ -263,14 +273,15 @@
   (batch (inventory-literals names)
          (lambda (name) (request session #'slurm:slurm-v0044-post-node name :body body))))
 
-(defun inventory-node-state (session names state reason)
+(defun inventory-node-state (session names state reason &optional resume-after)
   (let ((body (object "state" (vector state))))
     (when reason (setf (gethash "reason" body) (inventory-text reason)))
+    (when resume-after (setf (gethash "resume_after" body) (inventory-number-object resume-after 32)))
     (inventory-node-post session names body)))
 
-(define-domain-operation "nodes" "drain" :write (session names &key reason)
-  "Drain explicit nodes, optionally providing a reason."
-  (inventory-node-state session names "DRAIN" reason))
+(define-domain-operation "nodes" "drain" :write (session names &key reason resume-after)
+  "Drain explicit nodes with an optional reason and automatic resume delay in seconds."
+  (inventory-node-state session names "DRAIN" reason resume-after))
 
 (define-domain-operation "nodes" "resume" :write (session names)
   "Resume scheduling on explicit nodes."
@@ -297,9 +308,9 @@
     (when (zerop (hash-table-count body)) (invalid "Specify an operational field to update."))
     (inventory-node-post session names body)))
 
-(define-domain-operation "nodes" "down" :admin (session names &key reason)
-  "Mark explicit nodes down, optionally providing a reason."
-  (inventory-node-state session names "DOWN" reason))
+(define-domain-operation "nodes" "down" :admin (session names &key reason resume-after)
+  "Mark explicit nodes down with an optional reason and automatic resume delay in seconds."
+  (inventory-node-state session names "DOWN" reason resume-after))
 
 (define-domain-operation "nodes" "force_power_down" :admin (session names)
   "Unsupported in v0.0.44: no forced power-down state."
@@ -344,13 +355,14 @@
 
 ;;; Partitions are read-only in the pinned REST version.
 
-(define-domain-operation "partitions" "get" :read (session names)
+(define-domain-operation "partitions" "get" :read (session names &key updated-since flags)
   "Fetch partition records by name."
-  (inventory-named-reads session names #'slurm:slurm-v0044-get-partition :partitions))
+  (inventory-named-reads session (inventory-literals names) #'slurm:slurm-v0044-get-partition :partitions
+                         (inventory-query updated-since flags)))
 
-(define-domain-operation "partitions" "list" :read (session &key state)
+(define-domain-operation "partitions" "list" :read (session &key state updated-since flags)
   "List partitions, optionally filtered by state."
-  (let ((rows (inventory-partitions session)))
+  (let ((rows (inventory-partitions session updated-since flags)))
     (if state (filter-items rows (lambda (p) (inventory-has state (field (field p :partition) :state)))) rows)))
 
 (defun inventory-partition-nodes (partition nodes)
@@ -391,6 +403,11 @@
                      (lambda (p)
                        (object "name" (field p :name) "defaults" (field p :defaults)
                                "accounts" (field p :accounts) "groups" (field p :groups)
+                               "allowed_allocation" (field (field p :nodes) :allowed-allocation)
+                               "billing_weights" (field (field p :tres) :billing-weights)
+                               "task_binding" (field (field p :cpus) :task-binding)
+                               "alternate" (field p :alternate) "select_type" (field p :select-type)
+                               "grace_time" (field p :grace-time) "suspend_time" (field p :suspend-time)
                                "priority" (field p :priority) "qos" (field p :qos)
                                "minimums" (field p :minimums) "maximums" (field p :maximums)
                                "partition" (field p :partition) "timeouts" (field p :timeouts)))))
@@ -426,16 +443,18 @@
       (some (lambda (license) (and (stringp resource) (string= resource license :end2 (position #\: license))))
             (inventory-tokens (field row :licenses)))))
 
-(define-domain-operation "reservations" "get" :read (session names)
+(define-domain-operation "reservations" "get" :read (session names &key updated-since)
   "Fetch reservation records by name."
-  (inventory-named-reads session names #'slurm:slurm-v0044-get-reservation :reservations))
+  (inventory-named-reads session (inventory-literals names) #'slurm:slurm-v0044-get-reservation :reservations
+                         (inventory-query updated-since)))
 
-(define-domain-operation "reservations" "list" :read (session &key start end account user partition resource)
+(define-domain-operation "reservations" "list" :read
+    (session &key start end account user partition resource updated-since)
   "Filter reservations by time, access, partition or resource."
   (when start (inventory-time start))
   (when end (inventory-time end))
   (when (and start end) (inventory-interval start end))
-  (filter-items (inventory-reservations session)
+  (filter-items (inventory-reservations session updated-since)
     (lambda (row)
       (and (or (and (null start) (null end)) (inventory-observed-overlap-p row start end))
            (or (null account) (inventory-has account (field row :accounts)))
@@ -497,16 +516,44 @@ No recurrence expansion, scheduler validation, or guarantee that this finds ever
   (let* ((names (inventory-literals names)) (jobs (inventory-jobs session)))
     (batch names (lambda (name) (filter-items jobs (lambda (j) (equal name (field j :resv-name))))))))
 
-(defun inventory-reservation-body (name start end users accounts groups partition nodes node-count comment)
+(defun inventory-reservation-tres (entries)
+  ;; Resource requests identify the TRES by type and optional name, not database ID.
+  (unless (or (and (array-p entries) (plusp (length entries)))
+              (and (consp entries) (proper-list-p entries)))
+    (invalid "Specify a nonempty array of TRES requests."))
+  (map 'vector
+       (lambda (entry)
+         (unless (and (hash-table-p entry)
+                      (loop for key being the hash-keys of entry
+                            always (member key '("type" "name" "count") :test #'equal)))
+           (invalid "Expected a TRES request with type, count and optional name."))
+         (inventory-name (field entry :type))
+         (when (nth-value 1 (field entry :name)) (inventory-text (field entry :name)))
+         (inventory-require (field entry :count) '(integer 1 #.(1- (expt 2 63)))
+                            "TRES count must be a positive int64.")
+         entry)
+       entries))
+
+(defun inventory-reservation-body (name start end users accounts groups partition nodes node-count comment
+                                   duration core-count features licenses burst-buffer tres max-start-delay)
   (inventory-name name)
+  (when (and end duration) (invalid "Specify either end or duration, not both."))
+  (when (and users groups) (invalid "Users and groups are mutually exclusive."))
   (when (and start end) (inventory-interval start end))
   (when partition (inventory-name partition))
   (let ((body (object "name" name)))
     (when start (setf (gethash "start_time" body) (inventory-number-object start 64)))
     (when end (setf (gethash "end_time" body) (inventory-number-object end 64)))
-    (when node-count
-      (inventory-require node-count '(integer 1 *) "Node count must be positive.")
-      (setf (gethash "node_count" body) (inventory-number-object node-count 32)))
+    (loop for value in (list node-count core-count duration)
+          for key in '("node_count" "core_count" "duration")
+          when value do
+            (inventory-require value '(integer 1 *) "Resource counts and duration must be positive.")
+            (setf (gethash key body) (inventory-number-object value 32)))
+    (when max-start-delay (setf (gethash "max_start_delay" body) (inventory-number-object max-start-delay 32)))
+    (when tres (setf (gethash "tres" body) (inventory-reservation-tres tres)))
+    (when licenses (setf (gethash "licenses" body) (inventory-text-vector licenses)))
+    (when burst-buffer (setf (gethash "burst_buffer" body) (inventory-text burst-buffer)))
+    (when features (setf (gethash "features" body) (inventory-text features)))
     (when nodes (setf (gethash "node_list" body) (coerce (inventory-literals nodes) 'vector)))
     (when partition (setf (gethash "partition" body) partition))
     (loop for value in (list users accounts groups) for key in '("users" "accounts" "groups")
@@ -518,18 +565,24 @@ No recurrence expansion, scheduler validation, or guarantee that this finds ever
   (request session #'slurm:slurm-v0044-post-reservation :body body))
 
 (define-domain-operation "reservations" "create" :write
-    (session name &key start end users accounts groups partition nodes node-count comment)
-  "Create an interval reservation for nodes, a node count or a partition."
-  (:required (:start :end))
-  (inventory-interval start end)
-  (unless (or nodes node-count partition) (invalid "Specify nodes, a node count, or a partition."))
+    (session name &key start end users accounts groups partition nodes node-count comment
+             duration core-count features licenses burst-buffer tres max-start-delay)
+  "Reserve resources from start until end or for duration (minutes); max-start-delay is in seconds."
+  (:required (:start))
+  (inventory-time start)
+  (unless (or end duration) (invalid "Specify an end time or a duration in minutes."))
+  (unless (or nodes node-count partition core-count tres licenses burst-buffer)
+    (invalid "Specify nodes, a partition, or resources to reserve."))
   (inventory-post-reservation session
-    (inventory-reservation-body name start end users accounts groups partition nodes node-count comment)))
+    (inventory-reservation-body name start end users accounts groups partition nodes node-count comment
+                                duration core-count features licenses burst-buffer tres max-start-delay)))
 
 (define-domain-operation "reservations" "update" :write
-    (session name &key start end users accounts groups partition nodes node-count comment)
-  "No reservation flags or raw payloads. Slurm determines create/update semantics."
-  (let ((body (inventory-reservation-body name start end users accounts groups partition nodes node-count comment)))
+    (session name &key start end users accounts groups partition nodes node-count comment
+             duration core-count features licenses burst-buffer tres max-start-delay)
+  "Modify ordinary reservation fields; duration in minutes, max-start-delay in seconds."
+  (let ((body (inventory-reservation-body name start end users accounts groups partition nodes node-count comment
+                                          duration core-count features licenses burst-buffer tres max-start-delay)))
     (when (= 1 (hash-table-count body)) (invalid "Specify an ordinary reservation field to update."))
     (inventory-post-reservation session body)))
 
@@ -549,13 +602,15 @@ No recurrence expansion, scheduler validation, or guarantee that this finds ever
          (lambda (name) (request session #'slurm:slurm-v0044-delete-reservation name))))
 
 (defparameter *reservation-flags*
-  '(:maint :no-maint :ignore-jobs :no-ignore-jobs :overlap :force-start))
+  '(:maint :no-maint :ignore-jobs :no-ignore-jobs :overlap :force-start :purge-comp :no-purge-comp))
 
 (define-domain-operation "reservations" "override" :admin
-    (session name flags &key start end users accounts groups partition nodes node-count comment)
-  "Request explicit exceptional flags, subject to Slurm validation."
+    (session name flags &key start end users accounts groups partition nodes node-count comment
+             duration core-count features licenses burst-buffer tres max-start-delay purge-completed)
+  "Request exceptional reservation flags; purge-completed is an idle timeout in seconds for PURGE_COMP."
   (:choices (list :flags *reservation-flags*))
-  (let ((body (inventory-reservation-body name start end users accounts groups partition nodes node-count comment))
+  (let ((body (inventory-reservation-body name start end users accounts groups partition nodes node-count comment
+                                          duration core-count features licenses burst-buffer tres max-start-delay))
         (flags (cond ((or (keywordp flags) (stringp flags)) (list flags))
                      ((or (and (consp flags) (proper-list-p flags))
                           (and (array-p flags) (plusp (length flags)))) flags)
@@ -565,6 +620,10 @@ No recurrence expansion, scheduler validation, or guarantee that this finds ever
                          (substitute #\_ #\-
                                      (symbol-name (choice flag *reservation-flags*))))
                flags))
+    (when purge-completed
+      (unless (find "PURGE_COMP" (gethash "flags" body) :test #'string=)
+        (invalid "Purge-completed requires the PURGE_COMP flag."))
+      (setf (gethash "purge_completed" body) (object "time" (inventory-number-object purge-completed 32))))
     (inventory-post-reservation session body)))
 
 

@@ -19,6 +19,10 @@
   (unless (and (integerp value) (plusp value)) (invalid "Expected a positive numeric ID."))
   value)
 
+(defun acct-positive-ids (values)
+  (when values
+    (format nil "~{~D~^,~}" (mapcar #'acct-positive-id (selection values)))))
+
 (defun share-records (session accounts users)
   (items (field (request session #'slurm:slurm-v0044-get-shares
                          :accounts (acct-names accounts) :users (acct-names users))
@@ -98,21 +102,25 @@
   (batch (mapcar #'acct-positive-id (selection ids))
          (lambda (id) (request session #'slurm:slurmdb-v0044-get-wckey id))))
 
-(define-domain-operation "wckeys" "list" :read
-    (session &key cluster user name)
-  "List workload characterization keys by cluster, user or name."
+(defun query-wckeys (session cluster user name ids only-defaults with-deleted &optional start end)
   (request session #'slurm:slurmdb-v0044-get-wckeys
-           :cluster (acct-names cluster) :user (acct-names user) :name (acct-names name)))
+           :cluster (acct-names cluster) :user (acct-names user) :name (acct-names name)
+           :id (acct-positive-ids ids) :only-defaults (query-flag only-defaults)
+           :with-deleted (query-flag with-deleted)
+           :with-usage (when start "") :usage-start start :usage-end end))
+
+(define-domain-operation "wckeys" "list" :read
+    (session &key cluster user name ids only-defaults with-deleted)
+  "List workload characterization keys by cluster, user, name or numeric ID."
+  (query-wckeys session cluster user name ids only-defaults with-deleted))
 
 (define-domain-operation "wckeys" "usage" :read
-    (session &key start end cluster user name)
-  "Query recorded usage by cluster, user or key name for a Unix time window."
+    (session &key start end cluster user name ids only-defaults with-deleted)
+  "Query recorded usage by cluster, user, key name or ID for a Unix time window."
   (:required (:start :end))
   (acct-window start end)
-  (unless (or cluster user name) (invalid "Select a cluster, user, or WCKey."))
-  (request session #'slurm:slurmdb-v0044-get-wckeys :with-usage ""
-           :usage-start start :usage-end end :cluster (acct-names cluster)
-           :user (acct-names user) :name (acct-names name)))
+  (unless (or cluster user name ids) (invalid "Select a cluster, user, or WCKey."))
+  (query-wckeys session cluster user name ids only-defaults with-deleted start end))
 
 (define-domain-operation "wckeys" "create" :write (session &key name cluster user)
   "Register a workload key for one user on one cluster."
@@ -136,11 +144,32 @@
   (batch (mapcar #'acct-positive-id (selection ids))
          (lambda (id) (request session #'slurm:slurmdb-v0044-delete-wckey id))))
 
-(define-domain-operation "clusters" "get" :read (session &key names)
-  "Get cluster registrations by name."
-  (:required (:names))
-  (batch (mapcar #'acct-name (selection names))
-         (lambda (name) (request session #'slurm:slurmdb-v0044-get-cluster name))))
+;; CAPAPACITY is the spelling in v0.0.44's classification enum.
+(defparameter *cluster-query-choices*
+  '(:classification (:unclassified :capability :capacity :capapacity)
+    :flags (:deleted :registering :multiple-slurmd :federation :external)))
+
+(defun query-clusters (session names classification federation flags rpc-version with-deleted
+                       &optional start end)
+  ;; Use only the path name to select a cluster, never a competing cluster CSV.
+  (flet ((enum (key value)
+           (when value
+             (substitute #\_ #\- (symbol-name (choice value (getf *cluster-query-choices* key)))))))
+    (let ((classification (enum :classification classification))
+          (flags (enum :flags flags)) (federation (acct-names federation))
+          (versions (acct-positive-ids rpc-version)) (deleted (query-flag with-deleted)))
+      (batch (mapcar #'acct-name (selection names))
+             (lambda (name)
+               (request session #'slurm:slurmdb-v0044-get-cluster name
+                        :classification classification :flags flags :federation federation
+                        :rpc-version versions :with-deleted deleted
+                        :with-usage (when start "") :usage-start start :usage-end end))))))
+
+(define-domain-operation "clusters" "get" :read
+    (session &key names classification federation flags rpc-version with-deleted)
+  "Get cluster registrations by name, optionally restricted by registration properties."
+  (:required (:names) :choices *cluster-query-choices*)
+  (query-clusters session names classification federation flags rpc-version with-deleted))
 
 (define-domain-operation "clusters" "list" :read (session &key update-time)
   "List cluster registrations, optionally since a timestamp."
@@ -155,16 +184,12 @@
           (filter-items (items (clusters-list session) :clusters)
                         (lambda (record) (find "FEDERATION" (field record "flags") :test #'equal)))))
 
-(define-domain-operation "clusters" "usage" :read (session &key names start end)
+(define-domain-operation "clusters" "usage" :read
+    (session &key names start end classification federation flags rpc-version with-deleted)
   "Request recorded usage; v0.0.44 does not define a portable rollup field in the reply."
-  (:required (:names :start :end))
+  (:required (:names :start :end) :choices *cluster-query-choices*)
   (acct-window start end)
-  (batch (mapcar #'acct-name (selection names))
-         (lambda (name)
-           ;; The optional query asks the server for usage. The schema exposes
-           ;; only registration fields, so do not interpret cluster TRES as usage.
-           (request session #'slurm:slurmdb-v0044-get-cluster name
-                    :with-usage "" :usage-start start :usage-end end))))
+  (query-clusters session names classification federation flags rpc-version with-deleted start end))
 
 (define-domain-operation "clusters" "summary" :read (session &key controller-sessions)
   "Summarize database registrations.
@@ -197,16 +222,8 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
                                        (lambda (name)
                                          (request (gethash name sessions) #'slurm:slurm-v0044-get-ping)))))))))
 
-(define-domain-operation "clusters" "register" :admin (session &key name)
-  "Register a cluster by name in accounting."
-  (:required (:name))
-  (request session #'slurm:slurmdb-v0044-post-clusters
-           :body (object "clusters" (vector (object "name" (acct-name name))))))
-
-(define-domain-operation "clusters" "update" :admin (session &key name host port nodes)
-  "Update controller or node information in a cluster registration."
-  (:required (:name))
-  (unless (or host port nodes) (invalid "Select a registration property to update."))
+(defun post-cluster-registration (session name host port nodes)
+  ;; Leave status flags, plugin/RPC metadata, root association and TRES to Slurm.
   (when (and port (not (typep port '(integer 1 65535)))) (invalid "Invalid controller port."))
   (when (and nodes (not (and (stringp nodes) (plusp (length nodes)))))
     (invalid "Expected a nonempty recorded node list."))
@@ -220,35 +237,63 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
     (request session #'slurm:slurmdb-v0044-post-clusters
              :body (object "clusters" (vector record)))))
 
+(define-domain-operation "clusters" "register" :admin (session &key name host port nodes)
+  "Register a cluster by name, optionally including controller and node information."
+  (:required (:name))
+  (post-cluster-registration session name host port nodes))
+
+(define-domain-operation "clusters" "update" :admin (session &key name host port nodes)
+  "Update controller or node information in a cluster registration."
+  (:required (:name))
+  (unless (or host port nodes) (invalid "Select a registration property to update."))
+  (post-cluster-registration session name host port nodes))
+
 (define-domain-operation "clusters" "delete" :admin (session &key names)
   "Delete cluster registrations by name."
   (:required (:names))
   (batch (mapcar #'acct-name (selection names))
          (lambda (name) (request session #'slurm:slurmdb-v0044-delete-cluster name))))
 
-(define-domain-operation "instances" "get" :read (session &key ids cluster)
+(defun instance-extra-csv (extra)
+  ;; Extra values can contain spaces and punctuation, unlike identifiers.
+  (when extra
+    (let ((values (cond ((stringp extra) (list extra))
+                        ((array-p extra) (coerce extra 'list))
+                        ((proper-list-p extra) extra))))
+      (unless (and values (every (lambda (value)
+                                   (and (stringp value) (plusp (length value))
+                                        (not (find #\, value)))) values))
+        (invalid "Expected one or more nonempty instance extras without commas."))
+      (format nil "~{~A~^,~}" values))))
+
+(defun instance-filters (cluster extra node-list instance-type start end)
+  (when (or start end) (acct-window start end))
+  (when (and node-list (not (and (stringp node-list) (plusp (length node-list)))))
+    (invalid "Expected a nonempty ranged node list."))
+  (list :cluster (acct-names cluster) :extra (instance-extra-csv extra) :node-list node-list
+        :instance-type (acct-names instance-type) :time-start start :time-end end))
+
+(define-domain-operation "instances" "get" :read
+    (session &key ids cluster extra node-list instance-type start end)
   "Fetch accounting records by instance ID."
   (:required (:ids))
-  (batch (mapcar #'acct-name (selection ids))
-         (lambda (id)
-           (request session #'slurm:slurmdb-v0044-get-instance
-                    :instance-id id :cluster (acct-names cluster)))))
+  (let ((filters (instance-filters cluster extra node-list instance-type start end)))
+    (batch (mapcar #'acct-name (selection ids))
+           (lambda (id)
+             (apply #'request session #'slurm:slurmdb-v0044-get-instance :instance-id id filters)))))
 
 (define-domain-operation "instances" "list" :read
-    (session &key cluster node-list instance-type instance-id start end)
+    (session &key cluster extra node-list instance-type instance-id start end)
   "List instance records, optionally within a Unix time window."
-  (when (or start end) (acct-window start end))
-  (when node-list (check-type node-list string))
-  (request session #'slurm:slurmdb-v0044-get-instances :cluster (acct-names cluster)
-           :node-list node-list :instance-type (acct-names instance-type)
-           :instance-id (acct-names instance-id) :time-start start :time-end end))
+  (apply #'request session #'slurm:slurmdb-v0044-get-instances :instance-id (acct-names instance-id)
+         (instance-filters cluster extra node-list instance-type start end)))
 
 (define-domain-operation "instances" "history" :read
-    (session &key cluster node-list instance-type instance-id start end)
+    (session &key cluster extra node-list instance-type instance-id start end)
   "Query instance records within a Unix time window."
   (:required (:start :end))
   (acct-window start end)
-  (instances-list session :cluster cluster :node-list node-list :instance-type instance-type
+  (instances-list session :cluster cluster :extra extra :node-list node-list :instance-type instance-type
                   :instance-id instance-id :start start :end end))
 
 (defun instance-duration (record)
@@ -257,10 +302,10 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
     (and (integerp start) (integerp end) (< 0 start) (<= start end) (- end start))))
 
 (define-domain-operation "instances" "summary" :read
-    (session &key cluster node-list instance-type instance-id start end)
+    (session &key cluster extra node-list instance-type instance-id start end)
   "Count instance records and sum known lifetimes in seconds."
   (:required (:start :end))
-  (let* ((records (items (instances-history session :cluster cluster :node-list node-list
+  (let* ((records (items (instances-history session :cluster cluster :extra extra :node-list node-list
                                            :instance-type instance-type :instance-id instance-id
                                            :start start :end end) :instances))
          (durations (remove nil (map 'list #'instance-duration records))))
@@ -287,10 +332,21 @@ The mapping is the caller's assertion. A ping does not authenticate the accounti
            config)
   (request session #'slurm:slurmdb-v0044-post-config :body config))
 
+(defun acct-job-id (id)
+  ;; The path parameter is a string. Accept a positive base ID and optionally
+  ;; a single array task or heterogeneous component (including offset zero).
+  (if (integerp id) (acct-positive-id id)
+      (let ((separator (position-if (lambda (c) (find c "_+")) id)))
+        (unless (and (job-decimal-p id 0 (or separator (length id)))
+                     (find-if-not (lambda (c) (char= c #\0)) id :end separator)
+                     (or (null separator) (job-decimal-p id (1+ separator))))
+          (invalid "Expected a positive job ID, optionally with _task or +component."))
+        id)))
+
 (define-domain-operation "accounting" "job_usage" :read (session &key ids)
   "Retrieve accounting job envelopes, including any reported steps and CPU time."
   (:required (:ids))
-  (batch (mapcar #'acct-positive-id (selection ids))
+  (batch (mapcar #'acct-job-id (selection ids))
          (lambda (id) (request session #'slurm:slurmdb-v0044-get-job id))))
 
 (defun acct-job-time (record key) (field (field record "time") key))

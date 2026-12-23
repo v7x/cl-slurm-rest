@@ -56,7 +56,7 @@ Alternatively, with the dependencies already available to ASDF, load just the cl
         collect (list (slurm:model-field ping :hostname)
                       (eq slurm:json-true (slurm:model-field ping :responding)))))
 
-(slurm:slurm-v0044-get-job *slurm* "1234_2" :flags "SHOW_DETAIL")
+(slurm:slurm-v0044-get-job *slurm* "1234_2" :flags "DETAIL")
 (slurm:slurmdb-v0044-get-job *slurm* 1234)
 #+end_src
 
@@ -117,6 +117,14 @@ Load ~cl-slurm-rest/wrapper~ to work with named domain operations rather than RE
 
 For ~jobs.submit~ and ~jobs.allocate~, specify ~nodes~ as a count or range string (e.g. ~"1"~ or ~"1-15:4"~) and ~required_nodes~ as an array of host names or expressions. For example, to request one specific node, use ~{"job":{"nodes":"1","required_nodes":["n01"]}}~. Apply the same fields to each job in ~components~ for heterogeneous requests. See [[file:wrapper-jobs.lisp][*job-submit-fields*]] for the supported options. Supply ~script~ only for submission.
 
+** Wrapper coverage in v0.0.44
+
+- For controller queries, pass ~updated-since~ to ~get~ or ~list~ on jobs, nodes, partitions and reservations. For jobs, nodes and partitions you can also pass ~flags~. For example, use ~{"flags":"detail","updated-since":1700000000}~ with ~jobs.list~.
+- For ~jobs.history~ and the accounting side of ~jobs.list~ or ~jobs.summary~, put extra SlurmDB filters in ~accounting-options~, e.g. ~{"source":"accounting","accounting-options":{"exit_code":0,"skip_steps":true}}~ for ~jobs.list~. Use native underscore names inside the object. The wrapper covers 32 of 35 job query parameters, excluding ~format~, ~show_batch_script~ and ~show_job_environment~.
+- For ~associations.list~ and ~qos.list~, supply one name or ID per filter or an array of values. Use JSON booleans for presence flags such as ~with-deleted~. A false flag is omitted from the request.
+- For ~reservations.create~, supply a start time and either an end time or a duration in minutes. Choose users or groups, and specify the resources, e.g. ~{"name":"training","start":1900000000,"duration":60,"users":["alex"],"node-count":2}~. Use ~reservations.override~ for administrative flags and purge timeouts.
+- For ~system.capabilities~, discovery uses ~/openapi.json~ first and ~/openapi/v3~ only on HTTP 404.
+
 ** Output and migration
 
 *The default changed.* Named operations and ~invoke~ now return one S-expression as Lisp data (~:output :sexp~). Use ~:output :native~ for previous library callers and ~--raw~ for previous CLI JSON pipelines.
@@ -172,7 +180,7 @@ Read one S-expression on stdout by default. Put ~--raw~ (JSON) or ~--human-reada
 
 ** v0.0.44 limits
 
-- ~nodes.force_power_down~, ~wckeys.update~, and ~associations.effective_limits~ report ~unsupported-operation~. The pinned API lacks a forced transition, a documented safe update, and sufficient effective-limit provenance, respectively. Use ~associations.limits~ to inspect configured limits. Partition mutations, job requeue, and other later-version features are not implemented.
+- ~nodes.force_power_down~, ~wckeys.update~, and ~associations.effective-limits~ signal ~unsupported-operation~ before transport. The pinned API lacks a forced transition, a documented safe update, and sufficient effective-limit provenance, respectively. Use ~associations.limits~ to inspect configured limits. Partition mutations, job requeue, and other later-version features are not implemented.
 - ~system.capabilities~ reports metadata and the routes advertised by the server's [[https://slurm.schedmd.com/rest_clients.html][OpenAPI discovery document]]. Advertisement is not evidence of authorization. A gateway can block discovery independently of the Slurm routes. Select ~gateway-compact~ explicitly for pings through a gateway that returns a top-level ~responding~ field instead of native ~pings~.
 - ~clusters.summary~ reports registrations by default. Lisp callers may supply ~:controller-sessions~, a hash table of registered names to caller-verified controller sessions, for independent controller pings. Federation flags are not named memberships. Capacity and workload are not inferred from registrations.
 - Resource availability and reservation overlaps are estimates from observed records, not scheduler predictions. Job-derived accounting metrics group by recorded job start and exclude incomplete measurements rather than treating them as zero or substituting database rollups.
@@ -308,3 +316,7 @@ For the separate Lode integration suite, use a disposable Autolith 0.78.0 sessio
 #+end_src
 
 The suite checks generated bindings, request context, delegation, profile routing, reload and output handling with injected transports. The Lode manifest is separate because Autolith 0.78.0 preflight accepts only a single restricted system definition.
+
+The [[file:lode/contract-tests.lisp][operation contract tests]] cover all 165 operations through the 15 public tool handlers. They check HTTP methods, paths, query names, nested request fields and mutation counts against the pinned API and operation class. The fixtures cover 61 of 66 method/path pairs. The five unused routes are alternatives to individual node and reservation writes, per-job accounting corrections, single association deletes and the plural association read route.
+
+The offline checks cover request construction, simulated responses and rejection of the three unsupported operations listed under [[*v0.0.44 limits][v0.0.44 limits]]. Scheduler behavior and cluster permissions depend on the installation.

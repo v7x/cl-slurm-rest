@@ -28,6 +28,21 @@
     (assert (handler-case (progn (present-result "fixture.test" #'identity #() :raw nil) nil)
               (output-error (c) (eq :ok (execution-status c)))))))
 
+(defun check-inventory-output ()
+  (flet ((check (operation row tokens)
+           (let* ((result (vector row))
+                  (snapshot (present-result operation result #() :sexp nil))
+                  (human (present-result operation result #() :human-readable nil)))
+             (assert (equal human (render-result snapshot :output :human-readable)))
+             (dolist (token tokens) (assert (search token human))))))
+    (check "resources.licenses" (object "LicenseName" "solver" "Total" 12 "Used" 5
+                                      "Reserved" 3 "Free" 4 "Remote" slurm:json-false)
+           '("solver" "Total: 12" "Used: 5" "Reserved: 3" "Free: 4" "Remote: false"))
+    (check "resources.layout" (object "node" "worker01" "mem_alloc" 1024)
+           '("worker01" "mem_alloc: 1024"))
+    (check "resources.list" (object "type" "cpu" "count" 48)
+           '("cpu" "count: 48"))))
+
 (defun check-presentation-boundary ()
   (let* ((calls nil)
          (session (make-session :auth :none :base-url "http://127.0.0.1"
@@ -124,6 +139,7 @@
   (run-hostlist-tests)
   (run-groups-tests)
   (check-output-data)
+  (check-inventory-output)
   (check-presentation-boundary)
   (check-output-size)
   (format t "Slurm wrapper output and 10,000-node budget checks passed.~%")

@@ -69,6 +69,40 @@
       (assert (= 1 (length calls)))
       (assert (search "/slurmdb/" (first calls))))))
 
+(defun check-query-options ()
+  (let* ((calls nil)
+         (session (fixture-session
+                   (lambda (method url body)
+                     (assert (and (eq method :get) (null body)))
+                     (push url calls)
+                     (values "{\"jobs\":[{\"state\":{\"current\":[\"COMPLETED\"]}}]}" 200 nil))))
+         (options (slurm:json-object "step" "12.batch" "exit_code" 0 "skip_steps" slurm:json-true
+                                     "show_duplicates" slurm:json-false)))
+    (successful-value (aref (wrapper:jobs-get session :ids 12 :updated-since 7 :flags "detail") 0))
+    (assert (search "/job/12?" (first calls)))
+    (assert (search "update_time=7" (first calls)))
+    (assert (search "flags=DETAIL" (first calls)))
+    (let ((parts (wrapper:jobs-list session :source :combined :flags :local :accounting-options options)))
+      (successful-value (gethash "live" parts))
+      (successful-value (gethash "accounting" parts))
+      (assert (search "/jobs/?flags=LOCAL" (second calls)))
+      (assert (search "exit_code=0" (first calls)))
+      (assert (search "skip_steps=" (first calls)))
+      (assert (search "step=12.batch" (first calls)))
+      (assert (not (search "show_duplicates=" (first calls))))
+      (assert (not (search "flags=" (first calls)))))
+    (wrapper:jobs-history session :start-time 10 :end-time 20 :accounting-options options)
+    (assert (search "step=12.batch" (first calls)))
+    (let ((summary (wrapper:jobs-summary session :source :accounting :accounting-options options)))
+      (assert (= 1 (gethash "COMPLETED" (gethash "counts" summary))))
+      (assert (search "step=12.batch" (first calls))))
+    (dolist (key '("users" "show_job_environment" "show_batch_script" "unknown"))
+      (assert (handler-case
+                  (progn (wrapper:jobs-list session :source :accounting
+                                           :accounting-options (slurm:json-object key "x")) nil)
+                (wrapper:invalid-argument () t))))
+    (assert (= 5 (length calls)))))
+
 (defun check-submission-fields ()
   ;; Review new job descriptor fields explicitly instead of granting write
   ;; access when the generated API changes. SCRIPT is submit-only.
@@ -144,8 +178,26 @@
     (assert (search "4294967293" (third (first calls))))
     (assert (eq :admin (wrapper:operation-class (wrapper:find-operation :jobs :set-priority))))))
 
+(defun check-mutation-errors ()
+  (let ((session
+          (fixture-session
+           (lambda (method url body)
+             (declare (ignore url body))
+             (ecase method
+               (:delete (values "{\"status\":[{\"error\":{\"code\":0}},{\"error\":{\"code\":15}}]}" 200 nil))
+               (:post (values "{\"results\":[{\"error_code\":15,\"error\":\"fixture\"}]}" 200 nil)))))))
+    (dolist (batch (list (wrapper:jobs-cancel session :ids 12)
+                         (wrapper:jobs-signal session :ids "12.batch" :signal "TERM")
+                         (wrapper:jobs-hold session :ids 12)))
+      (assert (typep (wrapper:outcome-error (aref batch 0)) 'slurm:api-error)))
+    (assert (handler-case
+                (progn (wrapper:jobs-cancel-bulk session :criteria (slurm:json-object "jobs" #("12"))) nil)
+              (slurm:api-error () t)))))
+
 (defun run-tests ()
   (check-reads)
+  (check-query-options)
+  (check-mutation-errors)
   (check-writes)
   (check-submission-fields)
   (format t "Slurm Jobs wrapper offline fixture tests passed.~%")

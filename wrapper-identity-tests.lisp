@@ -16,6 +16,29 @@
   (apply #'slurm-wrapper:invoke session domain operation args))
 
 (defun run-tests ()
+  (let* ((url nil)
+         (session (fixture-session
+                   (lambda (method target body)
+                     (declare (ignore body))
+                     (assert (eq method :get))
+                     (setf url target)
+                     (respond "{}")))))
+    (invoke session "users" "list" :without-defaults slurm:json-true :with-deleted slurm:json-false)
+    (assert (search "/users/?without_defaults=" url))
+    (assert (not (search "with_deleted" url)))
+    (invoke session "qos" "list" :id #(2 3) :name '("normal" "high") :with-deleted t)
+    (assert (search "id=2%2C3" url))
+    (assert (search "name=normal%2Chigh" url))
+    (assert (search "Include%20deleted%20QOS=" url))
+    (invoke session "associations" "list" :cluster #("one" "two") :id 3 :default-qos "normal"
+            :parent-account "root" :include-usage t :usage-start 10 :usage-end 20
+            :raw-qos t :local-limits t :with-deleted t :only-defaults t :with-subaccounts t :exclude-parent t)
+    (dolist (parameter '("cluster=one%2Ctwo" "id=3" "default_qos=normal" "parent_account=root"
+                         "Include%20usage=" "usage_start=10" "usage_end=20"
+                         "Include%20the%20raw%20QOS%20or%20delta_qos=" "Exclude%20limits%20from%20parents="
+                         "Include%20deleted%20associations=" "Filter%20to%20only%20defaults="
+                         "Include%20sub%20acct%20information=" "Exclude%20parent%20id%2Fname="))
+      (assert (search parameter url))))
   (let ((session (fixture-session
                   (lambda (method url body)
                     (declare (ignore body))
@@ -45,11 +68,23 @@
         (assert (equal '("alice") (gethash "users" condition)))
         (assert (equal '("one") (gethash "clusters" condition)))
         (assert (not (gethash "association" condition)))))
+    (invoke session "users" "create_with_associations" :names "alice" :accounts "lab" :clusters "one"
+            :wckeys #("run" "test") :default-wckey "run" :comment "Trial")
+    (let* ((body (yason:parse (third (pop calls))))
+           (condition (gethash "association_condition" body)))
+      (assert (equal '("run" "test") (gethash "wckeys" condition)))
+      (assert (equal "run" (gethash "defaultwckey" (gethash "user" body))))
+      (assert (equal "Trial" (gethash "comment" (gethash "association" condition)))))
     (invoke session "accounts" "create_with_associations" :names "lab" :clusters "one"
-            :description "Laboratory" :organization "Example")
+            :description "Laboratory" :organization "Example" :comment "Trial")
     (destructuring-bind (method url body) (pop calls)
       (assert (eq method :post)) (assert (search "/accounts_association/" url))
-      (assert (equal '("lab") (gethash "accounts" (gethash "association_condition" (yason:parse body))))))
+      (let ((condition (gethash "association_condition" (yason:parse body))))
+        (assert (equal '("lab") (gethash "accounts" condition)))
+        (assert (equal "Trial" (gethash "comment" (gethash "association" condition))))))
+    (assert (handler-case (invoke session "associations" "set_shares" :cluster "one" :account "lab"
+                                  :shares 2147483648)
+              (slurm-wrapper:invalid-argument () t)))
     (assert (handler-case (invoke session "users" "create" :name "alice" :level "Administrator")
               (slurm-wrapper:invalid-argument () t)))
     (assert (handler-case (invoke session "associations" "delete" :cluster "one")
@@ -57,6 +92,15 @@
     (assert (handler-case (invoke session "associations" "effective_limits" :id 9 :cluster "one")
               (slurm-wrapper:unsupported-operation () t)))
     (assert (null calls)))
+  (let ((session (fixture-session
+                  (lambda (method url body)
+                    (declare (ignore method url body))
+                    (respond "{\"associations\":[{\"cluster\":\"one\",\"account\":\"lab\",\"parent_account\":\"root\"},
+                             {\"cluster\":\"one\",\"account\":\"sub\",\"parent_account\":\"lab\"}]}")))))
+    (flet ((children (flag)
+             (invoke session "accounts" "children" :cluster "one" :name "root" :recursive flag)))
+      (assert (= 1 (length (children slurm:json-false))))
+      (assert (= 2 (length (children slurm:json-true))))))
   (let* ((calls nil)
          (session (fixture-session
                    (lambda (method url body)

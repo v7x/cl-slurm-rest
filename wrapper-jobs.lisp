@@ -50,20 +50,31 @@
          (batch names function))
     result))
 
-(defun job-get-model (session id source)
+(defparameter *job-query-flags* '(:all :detail :mixed :local :sibling :federation :future))
+
+(defun job-live-flags (source updated-since flags)
+  (when (and (eq source :accounting) (or updated-since flags))
+    (unsupported "UPDATED-SINCE and FLAGS apply only to controller queries."))
+  (when (and updated-since (not (typep updated-since '(integer 0))))
+    (invalid "UPDATED-SINCE must be a nonnegative Unix timestamp."))
+  (when flags (symbol-name (choice flags *job-query-flags*))))
+
+(defun job-get-model (session id source &optional updated-since flags)
   (ecase source
-    (:live (request session #'slurm:slurm-v0044-get-job id))
+    (:live (request session #'slurm:slurm-v0044-get-job id :update-time updated-since :flags flags))
     (:accounting (request session #'slurm:slurmdb-v0044-get-job id))))
 
 (defparameter *job-sources* '(:live :accounting :combined))
 
-(define-domain-operation "jobs" "get" :read (session &key ids (source :live))
-  "Get job records by ID. Return per-ID outcomes with source-tagged snapshots."
-  (:required (:ids) :choices (list :source *job-sources*))
-  (let ((source (choice source *job-sources*)))
+(define-domain-operation "jobs" "get" :read (session &key ids (source :live) updated-since flags)
+  "Get per-ID snapshots. UPDATED-SINCE and FLAGS apply to live records only."
+  (:required (:ids) :choices (list :source *job-sources* :flags *job-query-flags*))
+  (let* ((source (choice source *job-sources*))
+         (flags (job-live-flags source updated-since flags)))
     (batch (selection ids)
            (lambda (id)
-             (flet ((read-one (kind) (job-snapshot kind (job-get-model session id kind) :jobs)))
+             (flet ((read-one (kind)
+                      (job-snapshot kind (job-get-model session id kind updated-since flags) :jobs)))
                (if (eq source :combined)
                    (job-observations '("live" "accounting")
                                      (lambda (kind) (read-one (choice kind '(:live :accounting)))))
@@ -126,13 +137,35 @@
     (invalid "Expected nonblank job query text."))
   value)
 
+;; Additional SlurmDB selectors. Omit the ignored FORMAT and the sensitive
+;; SHOW_BATCH_SCRIPT and SHOW_JOB_ENVIRONMENT options.
+(defparameter *job-accounting-filters*
+  '(:association :constraints :exit-code :groups :reason :reservation :reservation-id :step :wckey))
+
+(defparameter *job-accounting-flags*
+  '(:scheduler-unset :scheduled-on-submit :scheduled-by-main :scheduled-by-backfill
+    :job-started :job-altered :show-duplicates :skip-steps :disable-truncate-usage-time
+    :whole-hetjob :disable-whole-hetjob :disable-wait-for-result :usage-time-as-submit-time))
+
+(defun job-accounting-arguments (options)
+  (when options
+    (unless (hash-table-p options) (invalid "ACCOUNTING-OPTIONS must be an object."))
+    (loop for key being the hash-keys of options using (hash-value value)
+          for flag = (find key *job-accounting-flags* :key #'wire-name :test #'equal)
+          for filter = (find key *job-accounting-filters* :key #'wire-name :test #'equal)
+          append (cond (flag (list flag (query-flag value)))
+                       (filter
+                        (unless value (invalid "Missing accounting filter value."))
+                        (list filter (if (typep value '(integer 0)) value (job-query-text value))))
+                       (t (invalid (format nil "Unsupported accounting option ~S." key)))))))
+
 (defun job-list-model (session kind user account partition state qos node name cluster
-                       updated-since start-time end-time)
+                       updated-since start-time end-time flags accounting-arguments)
   (let ((states (job-query-states state)))
     (mapc #'job-query-text (list user account partition qos node name cluster))
     (ecase kind
       (:live
-       (let ((model (request session #'slurm:slurm-v0044-get-jobs :update-time updated-since)))
+       (let ((model (request session #'slurm:slurm-v0044-get-jobs :update-time updated-since :flags flags)))
          (values model
                  (filter-items
                   (items model :jobs)
@@ -146,10 +179,11 @@
                          (or (not name) (equal name (field record :name)))
                          (or (not cluster) (equal cluster (field record :cluster)))))))))
       (:accounting
-       (let ((model (request session #'slurm:slurmdb-v0044-get-jobs
-                             :users user :account account :partition partition
-                             :state (and states (job-csv states)) :qos qos :node node
-                             :job-name name :cluster cluster :start-time start-time :end-time end-time)))
+       (let ((model (apply #'request session #'slurm:slurmdb-v0044-get-jobs
+                           :users user :account account :partition partition
+                           :state (and states (job-csv states)) :qos qos :node node
+                           :job-name name :cluster cluster :start-time start-time :end-time end-time
+                           accounting-arguments)))
          (values model (items model :jobs)))))))
 
 (defun job-check-interval (start end &optional required)
@@ -159,21 +193,20 @@
 
 (define-domain-operation "jobs" "list" :read
     (session &key (source :live) user account partition state qos node name cluster updated-since
-              start-time end-time)
-  "Return records (live/accounting) or separate source outcomes (combined).
-Live criteria are exact local filters, except for UPDATED-SINCE; NODE is a single hostname for live queries. Accounting criteria are SlurmDB query parameters."
-  (:choices (list :source *job-sources*))
-  (let ((kind (choice source *job-sources*)))
+              start-time end-time flags accounting-options)
+  "List records by source. Use FLAGS for live queries and ACCOUNTING-OPTIONS for extra SlurmDB filters.
+Live criteria are exact local filters, except for UPDATED-SINCE and FLAGS; NODE is a single hostname for live queries.
+ACCOUNTING-OPTIONS accepts native filter names and boolean switches. Combined queries return separate outcomes."
+  (:choices (list :source *job-sources* :flags *job-query-flags*))
+  (let* ((kind (choice source *job-sources*))
+         (flags (job-live-flags kind updated-since flags))
+         (arguments (job-accounting-arguments accounting-options)))
     (job-check-interval start-time end-time)
-    (when (and updated-since (not (typep updated-since '(integer 0))))
-      (invalid "UPDATED-SINCE must be a nonnegative Unix timestamp."))
-    (when (and (eq kind :accounting) updated-since)
-      (unsupported "UPDATED-SINCE applies only to controller queries."))
-    (when (and (eq kind :live) start-time)
-      (unsupported "Historical intervals apply only to accounting queries."))
+    (when (and (eq kind :live) (or start-time accounting-options))
+      (unsupported "Historical intervals and ACCOUNTING-OPTIONS apply only to accounting queries."))
     (flet ((query (kind)
              (job-list-model session kind user account partition state qos node name cluster
-                             updated-since start-time end-time)))
+                            updated-since start-time end-time flags arguments)))
       (if (eq kind :combined)
           (job-observations '("live" "accounting")
                             (lambda (source)
@@ -197,13 +230,13 @@ Live criteria are exact local filters, except for UPDATED-SINCE; NODE is a singl
   (items (job-states-model session (and ids (job-state-ids ids))) :jobs))
 
 (define-domain-operation "jobs" "history" :read
-    (session &key start-time end-time user account partition state qos node name cluster)
+    (session &key start-time end-time user account partition state qos node name cluster accounting-options)
   "Query accounting with a required increasing interval in Unix seconds."
   (:required (:start-time :end-time))
   (job-check-interval start-time end-time t)
   (jobs-list session :source :accounting :start-time start-time :end-time end-time
              :user user :account account :partition partition :state state :qos qos
-             :node node :name name :cluster cluster))
+             :node node :name name :cluster cluster :accounting-options accounting-options))
 
 (defun job-steps-records (records)
   ;; Preserve the parent record's identity when one ID matches multiple records.
@@ -346,14 +379,15 @@ A missing record is not a terminal state."
 
 (define-domain-operation "jobs" "summary" :read
     (session &key (source :live) (by :state) user account partition state qos node name cluster
-              start-time end-time)
+              start-time end-time updated-since flags accounting-options)
   "Count records by dimension; multi-flag job states contribute to each reported state."
-  (:choices (list :source *job-summary-sources* :by *job-summary-fields*))
+  (:choices (list :source *job-summary-sources* :by *job-summary-fields* :flags *job-query-flags*))
   (let* ((source (choice source *job-summary-sources*))
          (by (choice by *job-summary-fields*))
          (records (jobs-list session :source source :user user :account account :partition partition
                              :state state :qos qos :node node :name name :cluster cluster
-                             :start-time start-time :end-time end-time))
+                             :start-time start-time :end-time end-time :updated-since updated-since
+                             :flags flags :accounting-options accounting-options))
          (counts (object)))
     (loop for record across records
           for key = (if (and (eq by :user) (eq source :live)) :user-name by)
@@ -415,7 +449,8 @@ A missing record is not a terminal state."
   (let ((errors
           (loop for item across (items model key)
                 for detail = (field item :error)
-                for number = (or (and (typep detail '(or hash-table slurm:model)) (field detail :error-number))
+                for number = (or (and (typep detail '(or hash-table slurm:model))
+                                      (or (field detail :code) (field detail :error-number)))
                                  (field item :error-code))
                 when (and (integerp number) (not (zerop number))) collect item)))
     (when errors

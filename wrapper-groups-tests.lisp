@@ -44,6 +44,12 @@
                          (object "name" "b" "partition" (object "state" #("INACTIVE"))
                                  "nodes" (object "total" 34)))))
       (assert (search "34" (second (first (nth-value 1 (view "partitions.list" parts)))))))
+    (let* ((row (object "name" "gpu" "partition" (object "state" #("UP"))
+                        "qos" (object "assigned" "priority" "allowed" "priority,normal" "deny" "slow")
+                        "tres" (object "configured" "cpu=24" "billing_weights" "CPU=1")))
+           (text (second (first (nth-value 1 (view "partitions.list" (vector row)))))))
+      (dolist (value '("priority" "priority,normal" "slow" "cpu=24" "CPU=1"))
+        (assert (search (report-id value) text))))
     (multiple-value-bind (summary rows)
         (view "jobs.summary" (object "by" "state" "source" "live" "total" 3
                                      "counts" (object "RUNNING" 2 "PENDING" 1 "FAILED" 1)))

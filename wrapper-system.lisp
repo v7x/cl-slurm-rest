@@ -83,9 +83,14 @@
                                  (object "slurm" (field meta :slurm) "plugins" (field meta :plugin))))))))
 
 (defun system-get-openapi (client)
-  ;; Discovery is outside the pinned route set; reuse the same verified client.
-  (slurm::perform-operation client 'system-get-openapi :get "/openapi/v3" nil nil
-                            nil nil nil nil nil nil :model))
+  ;; Some gateways only publish /openapi.json. Try the older discovery
+  ;; path only for a missing document, never for an authorization failure.
+  (flet ((fetch (path)
+           (slurm::perform-operation client 'system-get-openapi :get path nil nil
+                                     nil nil nil nil nil nil :model)))
+    (handler-case (fetch "/openapi.json")
+      (slurm:http-error (e)
+        (if (= 404 (slurm:error-status e)) (fetch "/openapi/v3") (error e))))))
 
 (defun system-remote-routes (session)
   (let* ((document (request session #'system-get-openapi))

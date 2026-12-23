@@ -1,10 +1,5 @@
 (in-package #:slurm-lode)
 
-(defun tool-call (domain operation &rest options)
-  (let ((definition (autolith-asdf:find-definition (asdf:find-system "slurm") domain)))
-    (funcall (autolith-asdf:tool-handler definition)
-             (apply #'slurm:json-object "operation" operation options))))
-
 (defun test-bindings ()
   (let* ((*settings* nil)
          (ops (slurm-wrapper:operations))
@@ -121,6 +116,7 @@
     (let ((*overrides* (make-hash-table :test #'equal)) (*settings* nil) (*settings-file* path))
       (reload-settings)
       (test-execution)
+      (test-operation-contracts)
       (test-reload)))
   (format t "Slurm Lode integration tests passed.~%")
   t)

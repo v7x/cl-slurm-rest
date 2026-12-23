@@ -9,7 +9,10 @@
               ("memory MB" :real-memory) ("allocated MB" :alloc-memory)
               :tres :tres-used :reservation))
     (:partitions '(("nodes" :nodes :total) ("CPUs" :cpus :total)
-                   ("configured" :nodes :configured) :tres :qos :alternate))
+                   ("configured" :nodes :configured)
+                   ("tres" :tres :configured) ("billing weights" :tres :billing-weights)
+                   ("qos" :qos :assigned) ("allowed qos" :qos :allowed) ("deny qos" :qos :deny)
+                   :alternate))
     (:jobs '(:state-reason :state-description ("reason" :state :reason)
              :user-name :user :user-id :account :partition :qos :name
              :array-job-id :array-task-id :array-task-string :het-job-id :het-job-offset

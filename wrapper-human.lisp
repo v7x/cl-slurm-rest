@@ -159,11 +159,17 @@
                     :value :total :node-count :registered-count :start :end :timestamp
                     :interval-start :interval-end :bucket-start :configured-cpus :allocated-cpus
                     :configured-memory-mib :allocated-memory-mib :idle-cpus :cpu-hours
-                    :max-jobs :time-limit :priority :shares :flags))
+                    :max-jobs :time-limit :priority :shares :flags
+                    :node :mem-alloc :cores-per-socket :sockets-per-node
+                    :instance-id :instance-type :node-name :type :count
+                    "LicenseName" "Total" "Used" "Reserved" "Free" "Remote"))
          (keys (report-keys record))
          (fields (report-fields record allowed))
          (arrays (loop for key in '("jobs" "records" "partitions" "nodes" "groups" "accounts"
-                                    "associations" "users" "clusters" "reservations" "arguments")
+                                     "associations" "users" "clusters" "reservations" "arguments"
+                                     "instances" "wckeys" "TRES" "tres" "licenses" "pings" "results"
+                                     "removed_accounts" "removed_associations" "deleted_clusters"
+                                     "removed_qos" "removed_users" "deleted_wckeys")
                        for v = (report-field record key)
                        when (array-p v) collect (format nil "~A: ~D" key (length v))))
          (omitted (- (length keys) (length arrays)

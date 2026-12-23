@@ -192,6 +192,16 @@ Only constant non-NIL defaults are published, never evaluated session defaults."
            (find (substitute #\- #\_ (string value)) choices :test #'string-equal :key #'symbol-name))
       (invalid (format nil "Expected one of ~{~(~A~)~^, ~}." choices))))
 
+(defun boolean-option (value)
+  "Normalize a Lisp or JSON boolean before branching on a wrapper option."
+  (cond ((or (eq value t) (eq value slurm:json-true)) t)
+        ((or (null value) (eq value slurm:json-false)) nil)
+        (t (invalid "Expected a boolean option."))))
+
+(defun query-flag (value)
+  "Encode a presence-only Slurm query flag. Omit false rather than sending a value."
+  (when (or (equal value "") (boolean-option value)) ""))
+
 (defun identifier-p (value)
   (or (and (integerp value) (<= 0 value))
       (and (stringp value) (plusp (length value))
