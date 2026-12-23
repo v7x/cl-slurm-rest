@@ -2,6 +2,12 @@
 
 A Common Lisp client for Slurm REST ~v0.0.44~, tested on SBCL. The generated API contains all 66 operations and 166 named component schemas in [[file:openapi.json][openapi.json]]. The library uses Dexador, QURI, and YASON.
 
+* License
+
+This project is licensed under the GNU General Public License, version 2 or (at your option) any later version (GPL-2.0-or-later). See [[file:LICENSE][LICENSE]].
+
+As a special exception, you may link this project's code with OpenSSL and distribute the resulting combinations. You must comply with the GNU GPL for all code in the combination other than OpenSSL. If you modify this project, you may extend this exception to your changes, but you are not required to do so.
+
 * A note on Slurm REST API Version Support
 
 This client was built against the current version of Slurm used by [[https://github.com/clustervision/trinityX][TrinityX]]. Their version is currently using API version v0.0.44, which is a few behind the most current API version v0.0.46. Implementations for .45 and .46 are planned, but if you'd like to implement them yourself please feel fre to open up a PR!

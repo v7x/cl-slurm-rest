@@ -1,5 +1,6 @@
 (asdf:defsystem "cl-slurm-rest"
   :description "Common Lisp client for the Slurm v0.0.44 REST API"
+  :license "GPL-2.0-or-later with OpenSSL exception"
   :version "0.1.0"
   :depends-on ("dexador" "cl+ssl" "quri" "yason" "alexandria" "babel" "flexi-streams")
   :serial t
