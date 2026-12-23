@@ -498,16 +498,25 @@ Resolve to a capped set before sending any mutation."
   (job-patch session ids
              (job-checked-body changes '("name" "comment" "dependency" "begin_time" "time_limit" "mail_type" "mail_user"))))
 
-;; The description schema is shared with administrative updates.
+;; Submit and allocate share the descriptor with privileged controller updates.
+;; Admit ordinary job options explicitly. Review additions in CHECK-SUBMISSION-FIELDS.
 (defparameter *job-submit-fields*
-  '("account" "argv" "array" "batch_features" "begin_time" "comment" "constraints"
-    "container" "cpus_per_task" "cpus_per_tres" "current_working_directory" "dependency"
-    "environment" "excluded_nodes" "extra" "immediate" "licenses" "mail_type" "mail_user"
-    "maximum_cpus" "maximum_nodes" "memory_per_cpu" "memory_per_node" "memory_per_tres"
-    "minimum_cpus" "minimum_nodes" "name" "partition" "qos" "requeue" "required_nodes"
-    "reservation" "standard_error" "standard_input" "standard_output" "tasks" "tasks_per_node"
-    "threads_per_core" "time_limit" "time_minimum" "tres_per_job" "tres_per_node"
-    "tres_per_socket" "tres_per_task" "wckey"))
+  '("account" "account_gather_frequency" "argv" "array" "batch_features" "begin_time"
+    "comment" "constraints" "container" "container_id" "contiguous" "core_specification"
+    "cpu_binding" "cpu_binding_flags" "cpu_frequency" "cpus_per_task" "cpus_per_tres"
+    "current_working_directory" "deadline" "dependency" "distribution" "distribution_plane_size"
+    "environment" "excluded_nodes" "extra" "hold" "immediate" "kill_on_node_fail"
+    "kill_warning_delay" "kill_warning_signal" "licenses" "mail_type" "mail_user"
+    "maximum_cpus" "maximum_nodes" "memory_binding" "memory_binding_type" "memory_per_cpu"
+    "memory_per_node" "memory_per_tres" "minimum_boards_per_node" "minimum_cpus"
+    "minimum_cpus_per_node" "minimum_nodes" "minimum_sockets_per_board" "name" "nodes"
+    "ntasks_per_tres" "oom_kill_step" "open_mode" "overcommit" "partition" "prefer" "profile"
+    "qos" "requeue" "required_nodes" "required_switches" "reservation" "segment_size" "shared"
+    "sockets_per_node" "standard_error" "standard_input" "standard_output" "tasks"
+    "tasks_per_board" "tasks_per_core" "tasks_per_node" "tasks_per_socket" "temporary_disk_per_node"
+    "thread_specification" "threads_per_core" "time_limit" "time_minimum" "tres_bind" "tres_freq"
+    "tres_per_job" "tres_per_node" "tres_per_socket" "tres_per_task" "wait_all_nodes"
+    "wait_for_switch" "wckey"))
 
 (defun job-submission-body (job components components-key &key script allow-script-p)
   (unless (if job (not components) components)
@@ -527,12 +536,12 @@ Resolve to a capped set before sending any mutation."
     body))
 
 (define-domain-operation "jobs" "submit" :write (session &key job components script)
-  "Submit one job or 1 to 20 heterogeneous components. SCRIPT is passed as data."
+  "Submit one job or 1 to 20 components. Use nodes for a count/range string and required_nodes for a host array. SCRIPT is passed as data."
   (request session #'slurm:slurm-v0044-post-job-submit
            :body (job-submission-body job components "jobs" :script script :allow-script-p t)))
 
 (define-domain-operation "jobs" "allocate" :write (session &key job components)
-  "Request a resource allocation for one job or 1 to 20 heterogeneous components."
+  "Allocate resources for one job or 1 to 20 components. Use nodes for a count/range string and required_nodes for a host array."
   (request session #'slurm:slurm-v0044-post-job-allocate
            :body (job-submission-body job components "hetjob")))
 

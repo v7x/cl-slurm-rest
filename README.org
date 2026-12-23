@@ -115,6 +115,8 @@ Load ~cl-slurm-rest/wrapper~ to work with named domain operations rather than RE
 
 ~find-operation~ and ~operations~ return descriptors with ~operation-domain~, ~operation-name~, ~operation-class~, and ~operation-arguments~. ~invoke~ accepts the listed keywords, including for any positional arguments of the named Lisp function. For request objects, use ~slurm:json-object~ with wire-format string keys and arrays as vectors. Use ~slurm:json-true~ and ~slurm:json-false~ for booleans inside request objects.
 
+For ~jobs.submit~ and ~jobs.allocate~, specify ~nodes~ as a count or range string (e.g. ~"1"~ or ~"1-15:4"~) and ~required_nodes~ as an array of host names or expressions. For example, to request one specific node, use ~{"job":{"nodes":"1","required_nodes":["n01"]}}~. Apply the same fields to each job in ~components~ for heterogeneous requests. See [[file:wrapper-jobs.lisp][*job-submit-fields*]] for the supported options. Supply ~script~ only for submission.
+
 ** Output and migration
 
 *The default changed.* Named operations and ~invoke~ now return one S-expression as Lisp data (~:output :sexp~). Use ~:output :native~ for previous library callers and ~--raw~ for previous CLI JSON pipelines.

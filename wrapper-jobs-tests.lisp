@@ -69,6 +69,22 @@
       (assert (= 1 (length calls)))
       (assert (search "/slurmdb/" (first calls))))))
 
+(defun check-submission-fields ()
+  ;; Review new job descriptor fields explicitly instead of granting write
+  ;; access when the generated API changes. SCRIPT is submit-only.
+  (let* ((schema (gethash 'slurm:v0044-job-desc-msg slurm::*schemas*))
+         (native (mapcar #'first (second schema)))
+         (excluded '("admin_comment" "allocation_node_list" "allocation_node_port"
+                     "burst_buffer" "cluster_constraint" "clusters" "crontab" "delay_boot"
+                     "end_time" "flags" "group_id" "hetjob_group" "job_id" "kill_warning_flags"
+                     "mcs_label" "network" "nice" "power_flags" "priority" "reboot" "reserve_ports"
+                     "rlimits" "selinux_context" "site_factor" "spank_environment" "step_id"
+                     "user_id" "x11" "x11_magic_cookie" "x11_target_host" "x11_target_port"))
+         (reviewed (append excluded '("script") wrapper::*job-submit-fields*))
+         (delta (set-exclusive-or native reviewed :test #'equal)))
+    (assert (null delta) () "Review job descriptor fields: ~S" delta)
+    (assert (= (length reviewed) (length (remove-duplicates reviewed :test #'equal))))))
+
 (defun check-writes ()
   (let* ((calls nil)
          (session
@@ -88,7 +104,11 @@
         (rejected (lambda () (wrapper:jobs-cancel session :ids id))))
       (rejected (lambda () (wrapper:jobs-signal session :ids "12.4294967294" :signal "TERM")))
       (rejected (lambda () (wrapper:jobs-update session :ids 12 :changes (slurm:json-object "priority" 20))))
-      (rejected (lambda () (wrapper:jobs-submit session :job (slurm:json-object "user_id" "root"))))
+      (dolist (key '("user_id" "priority" "reboot" "flags" "unknown_field"))
+        (rejected (lambda () (wrapper:jobs-submit session :job (slurm:json-object key 1)))))
+      (rejected (lambda () (wrapper:jobs-allocate session :job (slurm:json-object "script" "true"))))
+      (let ((parts (vector (slurm:json-object "nodes" "1") (slurm:json-object "group_id" "root"))))
+        (rejected (lambda () (wrapper:jobs-submit session :components parts))))
       (rejected (lambda () (wrapper:jobs-cancel-bulk session :criteria (slurm:json-object "signal" "KILL"))))
       (dolist (criteria (list (slurm:json-object "account" " ")
                               (slurm:json-object "account" "a" "jobs" #())
@@ -107,12 +127,18 @@
       (assert (equal '(:delete :delete :get) (mapcar #'first calls))))
     (wrapper:jobs-release session :ids 12)
     (assert (search "\"hold\":false" (third (first calls))))
-    (wrapper:jobs-submit session :job (slurm:json-object "array" "1-4") :script "#!/bin/sh")
-    (assert (search "/job/submit" (second (first calls))))
-    (assert (search "\"array\":\"1-4\"" (third (first calls))))
-    (wrapper:jobs-allocate session :components (vector (slurm:json-object "tasks" 1)))
-    (assert (search "/job/allocate" (second (first calls))))
-    (assert (search "\"hetjob\"" (third (first calls))))
+    (let ((job (slurm:json-object "array" "1-4" "nodes" "1" "required_nodes" #("n1")
+                                  "tasks_per_core" 2 "minimum_cpus_per_node" 4)))
+      (wrapper:jobs-submit session :job job :script "#!/bin/sh")
+      (assert (search "/job/submit" (second (first calls))))
+      (assert (equalp job (gethash "job" (slurm::parse-json (third (first calls)))))))
+    (let ((parts (vector (slurm:json-object "nodes" "1-15:4" "tasks" 1)
+                         (slurm:json-object "nodes" "2" "contiguous" slurm:json-true))))
+      (wrapper:jobs-allocate session :components parts)
+      (assert (search "/job/allocate" (second (first calls))))
+      (assert (equalp parts (gethash "hetjob" (slurm::parse-json (third (first calls))))))
+      (wrapper:jobs-submit session :components parts :script "#!/bin/sh")
+      (assert (equalp parts (gethash "jobs" (slurm::parse-json (third (first calls)))))))
     (wrapper:jobs-cancel-bulk session :criteria (slurm:json-object "jobs" #("4294967293" "12_0")))
     (assert (search "/jobs/" (second (first calls))))
     (assert (search "4294967293" (third (first calls))))
@@ -121,5 +147,6 @@
 (defun run-tests ()
   (check-reads)
   (check-writes)
+  (check-submission-fields)
   (format t "Slurm Jobs wrapper offline fixture tests passed.~%")
   t)
