@@ -4,7 +4,7 @@ A Common Lisp client for Slurm REST ~v0.0.44~, tested on SBCL. The generated API
 
 * A note on Slurm REST API Version Support
 
-This client was built against the current version of Slurm used by TrinityX. Their version is currently using API version v0.0.44, which is a few behind the most current API version v0.0.46. Implementations for .45 and .46 are planned, but if you'd like to implement them yourself please feel fre to open up a PR!
+This client was built against the current version of Slurm used by [[https://github.com/clustervision/trinityX][TrinityX]]. Their version is currently using API version v0.0.44, which is a few behind the most current API version v0.0.46. Implementations for .45 and .46 are planned, but if you'd like to implement them yourself please feel fre to open up a PR!
 
 * A note about development
 
