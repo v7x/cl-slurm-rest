@@ -12,7 +12,24 @@ This client was built based on the OpenAPI-generated spec that comes from slurmr
 
 * Load and use
 
-With the dependencies available to ASDF (for example, through Quicklisp), load the system from this checkout:
+For the [[*Autolith Lode][Autolith Lode]], use the local checkout instructions below. For the standalone client, the runtime requirements in [[file:cl-slurm-rest.asd][cl-slurm-rest.asd]] are Dexador, CL+SSL, QURI, YASON, Alexandria, Babel and Flexi Streams. The tests also use USOCKET.
+
+To match Autolith 0.78.0, install [[https://github.com/fukamachi/qlot][Qlot]] and run these commands from the checkout:
+
+#+begin_src sh
+qlot install
+qlot exec sbcl
+#+end_src
+
+Use [[file:qlfile][qlfile]] and [[file:qlfile.lock][qlfile.lock]] together. They pin the Quicklisp 2026-01-01 distribution and the Git revisions of Dexador and CL+SSL from Autolith's lockfile. Qlot installs into ~.qlot/~. Outside Autolith, Qlot may warn that it cannot calculate dependencies for the Lode manifest ~slurm.asd~. Check that installation finishes successfully.
+
+In the resulting REPL, load the wrapper and client:
+
+#+begin_src lisp
+(ql:quickload "cl-slurm-rest/wrapper")
+#+end_src
+
+Alternatively, with the dependencies already available to ASDF, load just the client:
 
 #+begin_src lisp
 (require :asdf)
@@ -129,7 +146,7 @@ The second value is a vector of successful request observations with Unix-second
 
 ** Command line
 
-Use SBCL with the same ASDF dependencies as the library. From the repository root:
+Use SBCL with the same ASDF dependencies as the library. After ~qlot install~, the launcher uses the checkout's ~.qlot/setup.lisp~ instead of your SBCL user init. From the repository root:
 
 #+begin_src sh
 sh ./slurm --help
@@ -158,14 +175,25 @@ Use the ~slurm~ Lode with Autolith 0.78.0. The CLI and Lode share the wrapper re
 
 ** Install from GitHub
 
-Add this declaration to your global Autolith ~init.lisp~ to use the ~master~ branch:
+Autolith 0.78.0 requires ~cl-slurm-rest.asd~ to be discoverable before Lode verification. Clone this project into Quicklisp's local projects directory so Autolith can find ~cl-slurm-rest/wrapper~ and include its dependencies in the verification worker:
+
+#+begin_src sh
+git clone https://github.com/v7x/cl-slurm-rest.git "$HOME/quicklisp/local-projects/cl-slurm-rest"
+#+end_src
+
+Autolith also searches =~/common-lisp/=. It supplies the pinned libraries from its own installation and skips hidden directories such as ~.qlot/~. You only need the checkout for the Lode.
+
+In your global Autolith ~init.lisp~, declare that same checkout as the Lode source. Replace any existing ~slurm~ declaration:
 
 #+begin_src lisp
 (in-package :autolith)
 (declare-lode :system "slurm"
-              :source '(:git "https://github.com/v7x/cl-slurm-rest.git"
-                        :ref (:branch "master")))
+              :source (list :file
+                            (namestring (merge-pathnames "quicklisp/local-projects/cl-slurm-rest/"
+                                                        (user-homedir-pathname)))))
 #+end_src
+
+Update this checkout with Git. With a ~:git~ declaration alone, verification on 0.78.0 can report a missing Dexador even when it is installed.
 
 Restart Autolith and enter ~(slurm-status)~ to check the configuration offline. For a previously disabled installation, call ~lode.activate~ with ~system~ set to ~slurm~. Use ~lode.deactivate~ to disable it across restarts.
 

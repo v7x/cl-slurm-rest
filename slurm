@@ -1,5 +1,5 @@
 #!/bin/sh
-# Dependencies must be available to ASDF (e.g. via Quicklisp in the SBCL init).
+# Prefer the checkout's pinned Quicklisp over the user's SBCL init.
 # Keep the checkout path and all command operands out of Lisp source strings.
 case $0 in
     /*) script=$0 ;;
@@ -7,8 +7,7 @@ case $0 in
 esac
 here=$(CDPATH='' cd -P "${script%/*}" && pwd -P) || exit 1
 
-exec sbcl --noinform --non-interactive \
-    --eval '(let ((*standard-output* *error-output*)) (require :asdf))' \
+set -- --eval '(let ((*standard-output* *error-output*)) (require :asdf))' \
     --eval '(let ((args (uiop:command-line-arguments)))
               (handler-case
                   (let ((*standard-output* *error-output*))
@@ -19,3 +18,8 @@ exec sbcl --noinform --non-interactive \
                   (uiop:quit 1)))
               (uiop:quit (uiop:symbol-call :slurm-wrapper/cli :main (rest args))))' \
     "$here/cl-slurm-rest.asd" "$@"
+
+if [ -f "$here/.qlot/setup.lisp" ]; then
+    set -- --userinit "$here/.qlot/setup.lisp" "$@"
+fi
+exec sbcl --noinform --non-interactive "$@"

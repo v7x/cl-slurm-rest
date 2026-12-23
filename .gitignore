@@ -2,6 +2,7 @@
 .agent-docs/
 .autolith/
 .local/
+/.qlot/
 cluster-local/
 *.local.*
 .env

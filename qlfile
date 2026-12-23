@@ -1,0 +1,3 @@
+ql :all 2026-01-01
+git cl+ssl https://github.com/cl-plus-ssl/cl-plus-ssl.git :ref d7a92f9ed0cbae10f07b1b9a9c3c5cc179798748
+git dexador https://github.com/fukamachi/dexador.git :ref bed37df7c1dc56185572f24adef4819f57b74920
