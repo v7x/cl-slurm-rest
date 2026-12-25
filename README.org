@@ -18,7 +18,7 @@ This client was built based on the OpenAPI-generated spec that comes from slurmr
 
 * Load and use
 
-For the Autolith Lode, see “Install from GitHub” below. For the standalone client, the runtime requirements in [[file:cl-slurm-rest.asd][cl-slurm-rest.asd]] are Dexador, CL+SSL, QURI, YASON, Alexandria, Babel and Flexi Streams. The tests also use USOCKET.
+To install the Autolith Lode from GitHub or a local checkout, see “Autolith Lode” below. For the standalone client, the runtime requirements in [[file:cl-slurm-rest.asd][cl-slurm-rest.asd]] are Dexador, CL+SSL, QURI, YASON, Alexandria, Babel and Flexi Streams. The tests also use USOCKET.
 
 To use the pinned standalone dependencies, install [[https://github.com/fukamachi/qlot][Qlot]] and run these commands from the checkout:
 
@@ -189,10 +189,11 @@ Read one S-expression on stdout by default. Put ~--raw~ (JSON) or ~--human-reada
 
 The ~slurm~ Lode and CLI share the wrapper registry, JSON argument decoder and session construction. The 15 tools cover 165 operations (105 read, 27 write, 33 admin), subject to the v0.0.44 limits above.
 
+See [[file:slurm.asd][slurm.asd]] for the minimum supported Autolith version. Choose one declaration below for your global Autolith ~init.lisp~, replacing any existing ~slurm~ declaration.
+
 ** Install from GitHub
 
-See [[file:slurm.asd][slurm.asd]] for the minimum supported Autolith version.
-Add this declaration to your global Autolith ~init.lisp~ to use the ~master~ branch. Replace any existing ~slurm~ declaration:
+To use the ~master~ branch:
 
 #+begin_src lisp
 (in-package :autolith)
@@ -201,6 +202,17 @@ Add this declaration to your global Autolith ~init.lisp~ to use the ~master~ bra
                         :ref (:branch "master")))
 #+end_src
 
+** Install from a local checkout
+
+Replace ~/path/to/cl-slurm-rest/~ with the absolute path to the checkout directory containing ~slurm.asd~.
+
+#+begin_src lisp
+(in-package :autolith)
+(declare-lode :system "slurm"
+              :source '(:file "/path/to/cl-slurm-rest/"))
+#+end_src
+
+** Verify the installation
 Restart Autolith. If you previously disabled the Lode, run ~(lode.install :system "slurm")~ to enable it again. Enter ~(slurm-status)~ to check the configuration offline. To disable the Lode across restarts, run ~(lode.deactivate :system "slurm")~.
 
 ** Configure connections
