@@ -18,7 +18,7 @@ This client was built based on the OpenAPI-generated spec that comes from slurmr
 
 * Load and use
 
-For the [[*Autolith Lode][Autolith Lode]], follow the [[*Install from GitHub][GitHub installation instructions]]. For the standalone client, the runtime requirements in [[file:cl-slurm-rest.asd][cl-slurm-rest.asd]] are Dexador, CL+SSL, QURI, YASON, Alexandria, Babel and Flexi Streams. The tests also use USOCKET.
+For the Autolith Lode, see “Install from GitHub” below. For the standalone client, the runtime requirements in [[file:cl-slurm-rest.asd][cl-slurm-rest.asd]] are Dexador, CL+SSL, QURI, YASON, Alexandria, Babel and Flexi Streams. The tests also use USOCKET.
 
 To use the pinned standalone dependencies, install [[https://github.com/fukamachi/qlot][Qlot]] and run these commands from the checkout:
 
@@ -205,7 +205,7 @@ Restart Autolith. If you previously disabled the Lode, run ~(lode.install :syste
 
 ** Configure connections
 
-If your site uses an mTLS gateway and you don't have a client certificate yet, start with [[*Enroll a new gateway client][Enroll a new gateway client]].
+If your site uses an mTLS gateway and you don't have a client certificate yet, start with “Enroll a new gateway client” below.
 
 Optionally put one data-only property list in ~slurm.sexp~ beside your global ~init.lisp~ (normally ~$XDG_CONFIG_HOME/autolith/~ or ~$HOME/.config/autolith/~ on Linux). For example:
 
@@ -227,7 +227,7 @@ Supply ~:profile~ and ~:profiles~ together. Choose a unique keyword for each con
 
 ** Enroll a new gateway client
 
-Use this procedure for an existing HTTPS gateway that accepts client certificates and handles Slurm JWTs on the server. For direct JWT access, see [[*Configure connections][Configure connections]] instead.
+Use this procedure for an existing HTTPS gateway that accepts client certificates and handles Slurm JWTs on the server. For direct JWT access, see “Configure connections” above.
 
 *** 1. Ask the cluster operator for the enrollment details
 
@@ -295,7 +295,7 @@ curl -q --http1.1 --noproxy '*' --max-time 30 -sS -i \
 
 *** 5. Connect the Lode
 
-In [[*Configure connections][slurm.sexp]], use ~:auth :gateway-mtls~, the same base URL without the ping route, and the absolute paths below for ~:ca-file~, ~:certificate-file~ and ~:key-file~, respectively:
+In ~slurm.sexp~, use ~:auth :gateway-mtls~, the same base URL without the ping route, and the absolute paths below for ~:ca-file~, ~:certificate-file~ and ~:key-file~, respectively:
 
 #+begin_src bash
 printf '%s\n' "$d/ca.crt" "$d/client.crt" "$d/client.key"
@@ -389,4 +389,4 @@ The suite checks generated bindings, request context, delegation, profile routin
 
 The [[file:lode/contract-tests.lisp][operation contract tests]] cover all 165 operations through the 15 public tool handlers. They check HTTP methods, paths, query names, nested request fields and mutation counts against the pinned API and operation class. The fixtures cover 61 of 66 method/path pairs. The five unused routes are alternatives to individual node and reservation writes, per-job accounting corrections, single association deletes and the plural association read route.
 
-The offline checks cover request construction, simulated responses and rejection of the three unsupported operations listed under [[*v0.0.44 limits][v0.0.44 limits]]. Scheduler behavior and cluster permissions depend on the installation.
+The offline checks cover request construction, simulated responses and rejection of the three unsupported operations listed under “v0.0.44 limits”. Scheduler behavior and cluster permissions depend on the installation.
