@@ -1,47 +1,85 @@
 #+title: cl-slurm-rest
 
-A Common Lisp client for Slurm REST ~v0.0.44~, tested on SBCL. The generated API contains all 66 operations and 166 named component schemas in [[file:openapi.json][openapi.json]]. The library uses Dexador, QURI, and YASON.
+Use ~cl-slurm-rest~ to inspect a Slurm cluster, submit and manage jobs, and query accounting data over HTTP. You need access to a ~slurmrestd~ server or gateway that exposes Slurm REST API ~v0.0.44~.
 
-* License
+- *Command line:* Install the standalone client below to run queries from a shell or script.
+- *Common Lisp:* Use the wrapper for tasks such as listing jobs, or call individual REST endpoints through the generated client.
+- *Autolith:* Skip the standalone setup and follow “Autolith Lode” to install from GitHub or a local checkout.
 
-This project is licensed under the GNU General Public License, version 2 or (at your option) any later version (GPL-2.0-or-later). See [[file:LICENSE][LICENSE]].
+* Install the standalone client
 
-As a special exception, you may link this project's code with OpenSSL and distribute the resulting combinations. You must comply with the GNU GPL for all code in the combination other than OpenSSL. If you modify this project, you may extend this exception to your changes, but you are not required to do so.
-
-* A note on Slurm REST API Version Support
-
-This client was built against the current version of Slurm used by [[https://github.com/clustervision/trinityX][TrinityX]]. Their version is currently using API version v0.0.44, which is a few behind the most current API version v0.0.46. Implementations for .45 and .46 are planned, but if you'd like to implement them yourself please feel fre to open up a PR!
-
-* A note about development
-
-This client was built based on the OpenAPI-generated spec that comes from slurmrestd. All code was AI-generated, and while we attempted to keep the code thin it is very new and will likely contain at least a little slop. This project is very new and the code has not been closely scrutinized. If you see something that makes you say, "Wow, that looks bad!" feel free to let us know!
-
-* Load and use
-
-To install the Autolith Lode from GitHub or a local checkout, see “Autolith Lode” below. For the standalone client, the runtime requirements in [[file:cl-slurm-rest.asd][cl-slurm-rest.asd]] are Dexador, CL+SSL, QURI, YASON, Alexandria, Babel and Flexi Streams. The tests also use USOCKET.
-
-To use the pinned standalone dependencies, install [[https://github.com/fukamachi/qlot][Qlot]] and run these commands from the checkout:
+Install Git, SBCL and [[https://github.com/fukamachi/qlot][Qlot]]. For a gateway that uses client certificates, also install curl with PEM certificate support. If you already have a checkout, start with ~qlot install~ in its root directory.
 
 #+begin_src sh
+git clone https://github.com/v7x/cl-slurm-rest.git
+cd cl-slurm-rest
 qlot install
-qlot exec sbcl
+sh ./slurm --help
+sh ./slurm operations list --class read
 #+end_src
 
-Use [[file:qlfile][qlfile]] and [[file:qlfile.lock][qlfile.lock]] together. They pin the Quicklisp 2026-01-01 distribution and the Git revisions of Dexador and CL+SSL from Autolith's lockfile. Qlot installs into ~.qlot/~. Outside Autolith, Qlot may warn that it cannot calculate dependencies for the Lode manifest ~slurm.asd~. Check that installation finishes successfully.
+The last two commands work offline. Expect a usage summary and a list of read operations with their argument names. Run the shell examples below from the checkout root.
 
-In the resulting REPL, load the wrapper and client:
+Qlot installs the dependencies from [[file:qlfile][qlfile]] and [[file:qlfile.lock][qlfile.lock]] into ~.qlot/~. Outside Autolith you may see a warning about resolving dependencies for ~slurm.asd~. That file is for the Autolith extension. Check that ~qlot install~ finishes successfully.
+
+* Command line
+
+** Connect to a cluster
+
+Ask your cluster operator for the base URL and authentication method. Include any gateway prefix in the URL, but omit the Slurm route and API version. For a gateway that uses mutual TLS (mTLS), set the following variables with your site's URL and PEM file paths:
+
+#+begin_src sh
+export SLURM_BASE_URL=https://gateway.example
+export SLURM_AUTH=gateway-mtls
+export SLURM_CERT_FILE=/path/to/client.crt
+export SLURM_KEY_FILE=/path/to/client.key
+#+end_src
+
+- ~gateway-mtls~ is the default. For a new certificate, see “Enroll a new gateway client”.
+- For direct JWT authentication, set ~SLURM_AUTH=direct-jwt~ and supply ~SLURM_JWT~ in the environment instead of certificate and key paths. Use ~SLURM_JWT_SCHEME=slurm~ (default) with an optional ~SLURM_USER~, or ~SLURM_JWT_SCHEME=bearer~.
+- For either HTTPS connection, set ~SLURM_CA_FILE~ if you need a custom CA bundle.
+- Use ~SLURM_AUTH=none~ only for an endpoint that requires no client credentials.
+
+** Run a query
+
+List nodes as a Markdown report or fetch a job as JSON. Replace the example job ID with one from your cluster. Use ~combined~ to query both the controller and the accounting database.
+
+#+begin_src sh
+sh ./slurm --human-readable nodes list
+sh ./slurm --raw jobs get --args '{"ids":["1234_2"],"source":"combined"}'
+#+end_src
+
+Use ~sh ./slurm DOMAIN OPERATION~. For operations with arguments, pass one JSON object after ~--args~. Find the accepted keys with ~sh ./slurm operations list~.
+
+By default you get one complete Lisp S-expression on stdout. Put output options before the domain:
+
+- ~--raw~ for JSON. When request observations are available, the output has the form ~{"result": ..., "observations": [...]}~.
+- ~--human-readable~ for Markdown. Set ~--max-bytes~ to limit the report size (default 4096, minimum 512). This limits the display, not the data fetched.
+
+Diagnostics go to stderr. Exit codes are ~0~ for success, ~1~ for failure, ~2~ for invalid usage or configuration and ~3~ for partial failure. A successful health query can report a service as down. Check the returned states as well as the exit code.
+
+For administrative operations, put ~--allow-admin~ before the domain to confirm your intent. You still need server permissions and an explicit target for destructive operations. Ordinary job cancellation resolves the selection before making changes and accepts at most 20 jobs.
+
+* Common Lisp
+
+Start a REPL with ~qlot exec sbcl~ and load the wrapper. This also loads the generated client and the session functions used below.
 
 #+begin_src lisp
 (ql:quickload "cl-slurm-rest/wrapper")
+(slurm-wrapper:operations :class :read)
 #+end_src
 
-Alternatively, with the dependencies already available to ASDF, load just the client:
+To use only the generated client with dependencies already available to ASDF, load [[file:cl-slurm-rest.asd][cl-slurm-rest.asd]] directly:
 
 #+begin_src lisp
 (require :asdf)
 (asdf:load-asd #P"/path/to/cl-slurm-rest/cl-slurm-rest.asd")
 (asdf:load-system "cl-slurm-rest")
 #+end_src
+
+** Call a REST endpoint
+
+Use this example if you have a trusted local tunnel to ~slurmrestd~ on port 6820. Set ~SLURM_JWT~ and optionally ~SLURM_USER~ before starting Lisp. Replace the example job IDs with your own. For the wrapper, skip to “Create a session for the wrapper”.
 
 #+begin_src lisp
 (defparameter *slurm*
@@ -62,14 +100,22 @@ Alternatively, with the dependencies already available to ASDF, load just the cl
 
 Pass ~:user-token~ with an optional ~:user-name~ for Slurm headers, or ~:bearer-token~ for ~Authorization: Bearer …~. Pass no credentials when an upstream layer handles authentication. Use an HTTPS base URL or a trusted local tunnel for JWTs. The base URL can include a gateway prefix but should omit the API version and route.
 
-* Authenticated sessions
+** Create a session for the wrapper
 
-Load ~cl-slurm-rest/workflows~ to select an explicit authentication profile. For a gateway that manages Slurm JWTs server-side, configure the client with TLS files:
+Choose the authentication method your site supports. For direct JWT access over HTTPS, supply the token from your environment:
 
 #+begin_src lisp
-(asdf:load-system "cl-slurm-rest/workflows")
+(defparameter *session*
+  (slurm-workflows:make-session
+   :base-url "https://slurm.example"
+   :auth :direct-jwt
+   :jwt (uiop:getenv "SLURM_JWT")))
+#+end_src
 
-(defparameter *gateway*
+For an mTLS gateway, use the following definition instead. Replace the URL and file paths with your own:
+
+#+begin_src lisp
+(defparameter *session*
   (slurm-workflows:make-session
    :base-url "https://gateway.example"
    :auth :gateway-mtls
@@ -77,47 +123,46 @@ Load ~cl-slurm-rest/workflows~ to select an explicit authentication profile. For
    :certificate-file #P"/path/to/client.crt"
    :key-file #P"/path/to/client.key"))
 
-(slurm:slurm-v0044-get-ping (slurm-workflows:session-client *gateway*)
-                          :response-mode :raw)
+(slurm:slurm-v0044-get-ping (slurm-workflows:session-client *session*)
+                            :response-mode :raw)
 #+end_src
 
-Use a PEM certificate and an unencrypted key file. Omit ~:ca-file~ to use the transport's default trust store. The gateway profile verifies the server certificate and hostname and sends no Slurm authentication headers. For bodyless gateway GETs, install ~curl~ on ~PATH~ with a TLS backend that supports PEM client certificates. The client omits ~Content-Length~ on these requests for compatibility with gateways that reject a zero value. Use ~:response-mode :raw~ for gateways that return compact JSON rather than native Slurm response models.
+Use a PEM certificate and an unencrypted key file. Omit ~:ca-file~ to use the system trust store. For gateways that return compact JSON instead of a standard Slurm response, use ~:response-mode :raw~ to read the JSON text.
 
 For ~:auth :direct-jwt~, supply exactly one of ~:jwt~ and ~:token-provider~. The provider is a zero-argument function that returns one token per request and may cache or renew it. The default ~:jwt-scheme :slurm~ accepts ~:user-name~. Use ~:jwt-scheme :bearer~ for HTTP Bearer auth. HTTPS is required unless you explicitly enable ~:allow-loopback-http~ with a literal loopback address for a trusted tunnel. Use ~:auth :none~ when the client needs no credentials.
 
 Use ~:connect-timeout~ and ~:read-timeout~ to configure session timeouts. For curl GETs the first limits connection setup and their sum limits the entire transfer. A failed or empty token-provider result signals ~slurm:credential-error~ before sending a request. TLS setup or verification failures signal ~slurm:tls-error~ when the backend identifies them as such. A TLS alert during a curl read can instead surface as a generic ~slurm:transport-error~.
 
-* Domain wrapper
+** Query jobs with the wrapper
 
-Load ~cl-slurm-rest/wrapper~ to work with named domain operations rather than REST routes. The library and CLI use the same registry of ~read~, ~write~, and ~admin~ operations. The class describes the effect of the operation, not the permission Slurm requires.
+Use the session you created above. Query the controller with ~:live~, the accounting database with ~:accounting~, or both with ~:combined~. The first two calls below are equivalent. Use ~invoke~ when you choose the operation at runtime.
 
 #+begin_src lisp
-(asdf:load-system "cl-slurm-rest/wrapper")
+(slurm-wrapper:jobs-list *session* :user "alice" :source :live)
+(slurm-wrapper:invoke *session* :jobs :list :source :live :user "alice")
 
-;; Reuse a session from above, or create one with SLURM-WRAPPER:MAKE-SESSION.
-(slurm-wrapper:jobs-list *gateway* :source :live :user "alice")
-(slurm-wrapper:invoke *gateway* :jobs :list :source :live :user "alice")
-
-;; Run once. Inspect the complete result locally and render it offline.
-(let* ((snapshot (slurm-wrapper:jobs-summary *gateway* :by :state))
+;; Summarize jobs once and display the same result in two formats.
+(let* ((snapshot (slurm-wrapper:jobs-summary *session* :by :state))
        (summary (getf snapshot :result)))
   (values (slurm-wrapper:sexp-field summary "total")
           (slurm-wrapper:render-result snapshot :output :human-readable :max-bytes 2048)
           (slurm-wrapper:render-result snapshot :output :raw)))
 
-;; Request the native two-value API explicitly.
+;; Get native Lisp objects and request metadata as separate values.
 (multiple-value-bind (results observations)
-    (slurm-wrapper:jobs-get *gateway* :ids #("1234_2") :source :combined :output :native)
+    (slurm-wrapper:jobs-get *session* :ids #("1234_2") :source :combined :output :native)
   (values (slurm-wrapper:json-value results) observations))
 
 (slurm-wrapper:operations :class :admin)
 #+end_src
 
-~find-operation~ and ~operations~ return descriptors with ~operation-domain~, ~operation-name~, ~operation-class~, and ~operation-arguments~. ~invoke~ accepts the listed keywords, including for any positional arguments of the named Lisp function. For request objects, use ~slurm:json-object~ with wire-format string keys and arrays as vectors. Use ~slurm:json-true~ and ~slurm:json-false~ for booleans inside request objects.
+Inspect a single operation with ~find-operation~ or list them with ~operations~. Use ~operation-domain~, ~operation-name~, ~operation-class~ and ~operation-arguments~ on the returned descriptors. The classes ~:read~, ~:write~ and ~:admin~ describe the effect of an operation, not your permissions. With ~invoke~, pass all arguments by keyword, including arguments that are positional in the named function.
+
+** Operation arguments
+
+The examples below use the JSON syntax for the CLI and Autolith tools. In Lisp, build request objects with ~slurm:json-object~ and string keys. Use ~slurm:json-true~ and ~slurm:json-false~ for JSON booleans.
 
 For ~jobs.submit~ and ~jobs.allocate~, specify ~nodes~ as a count or range string (e.g. ~"1"~ or ~"1-15:4"~) and ~required_nodes~ as an array of host names or expressions. For example, to request one specific node, use ~{"job":{"nodes":"1","required_nodes":["n01"]}}~. Apply the same fields to each job in ~components~ for heterogeneous requests. See [[file:wrapper-jobs.lisp][*job-submit-fields*]] for the supported options. Supply ~script~ only for submission.
-
-** Wrapper coverage in v0.0.44
 
 - For controller queries, pass ~updated-since~ to ~get~ or ~list~ on jobs, nodes, partitions and reservations. For jobs, nodes and partitions you can also pass ~flags~. For example, use ~{"flags":"detail","updated-since":1700000000}~ with ~jobs.list~.
 - For ~jobs.history~ and the accounting side of ~jobs.list~ or ~jobs.summary~, put extra SlurmDB filters in ~accounting-options~, e.g. ~{"source":"accounting","accounting-options":{"exit_code":0,"skip_steps":true}}~ for ~jobs.list~. Use native underscore names inside the object. The wrapper covers 32 of 35 job query parameters, excluding ~format~, ~show_batch_script~ and ~show_job_environment~.
@@ -125,18 +170,29 @@ For ~jobs.submit~ and ~jobs.allocate~, specify ~nodes~ as a count or range strin
 - For ~reservations.create~, supply a start time and either an end time or a duration in minutes. Choose users or groups, and specify the resources, e.g. ~{"name":"training","start":1900000000,"duration":60,"users":["alex"],"node-count":2}~. Use ~reservations.override~ for administrative flags and purge timeouts.
 - For ~system.capabilities~, discovery uses ~/openapi.json~ first and ~/openapi/v3~ only on HTTP 404.
 
-** Output and migration
+** Wrapper output formats
 
-*The default changed.* Named operations and ~invoke~ now return one S-expression as Lisp data (~:output :sexp~). Use ~:output :native~ for previous library callers and ~--raw~ for previous CLI JSON pipelines.
+By default, a named wrapper function such as ~jobs-list~ or a call to ~invoke~ returns one Lisp property list (~:output :sexp~). This snapshot contains both the result and metadata about the requests. Read ~:status~ before using ~:result~, especially when a query covers several jobs or services.
 
-- The snapshot is a property list with ~:version~ (1), ~:operation~, ~:status~ (~:ok~, ~:partial~ or ~:failed~), ~:result~ and ~:observations~. Objects are ~(:object ("exact_key" value) ...)~ with sorted keys. Use ~sexp-field~ for the value and presence flag. Arrays are vectors. JSON literals are ~:true~, ~:false~ and ~:null~. Batch outcomes include ~item~, ~ok~, and ~value~ or ~error~. Use ~write-sexp~ for a complete readable form and newline.
+#+begin_src lisp
+(let ((snapshot (slurm-wrapper:jobs-list *session* :source :live)))
+  (values (getf snapshot :status) (getf snapshot :result)))
+#+end_src
+
+Choose a format with ~:output~:
+
+- ~:sexp~ returns the snapshot. Its keys are ~:version~ (1), ~:operation~, ~:status~ (~:ok~, ~:partial~ or ~:failed~), ~:result~ and ~:observations~. Use ~write-sexp~ to print a complete readable form followed by a newline.
+- ~:native~ returns two values: the result as Lisp objects and a vector of request observations. See “Native mode” below.
 - ~:output :raw~ returns a JSON string. This is the full wrapper answer, including any computed fields and observations. For a single HTTP response body, use the generated client's ~:response-mode :raw~.
 - ~:output :human-readable~ returns Markdown. Specify ~:max-bytes~ only in this mode (UTF-8, default 4096, minimum 512, including the final newline). Errors and unavailable resources take priority. Equivalent rows share fields and node names can be compressed into ranges. Use the complete data for automation. The report budget limits display, not REST retrieval.
-- Reuse ~render-result~ on a saved version-1 snapshot without repeating the operation. A saved snapshot cannot reconstruct native conditions. ~output-error~ indicates conversion failed after execution. Check ~execution-status~ before deciding how to reconcile the operation.
 
-If a group is too large, the report can show a sample ID with the number of IDs omitted. For a narrower read, use a filter such as ~nodes list --args '{"partition":"gpu"}'~. For a completed write, inspect the saved snapshot or increase its rendering budget instead of repeating the write.
+In a snapshot, objects have the form ~(:object ("exact_key" value) ...)~ with sorted keys. Use ~sexp-field~ to get a value and a presence flag. Arrays are vectors. JSON literals are ~:true~, ~:false~ and ~:null~. Each batch outcome includes ~item~, ~ok~ and either ~value~ or ~error~.
 
-*** Example: 10,000 synthetic nodes
+Use ~render-result~ to convert a saved snapshot to JSON or Markdown without repeating the request. Native conditions are available only during the original call. If conversion signals ~output-error~, check ~execution-status~ before taking any further action. A write may already have succeeded.
+
+*** Markdown example
+
+Here is how a report groups 10,000 nodes when only one is drained:
 
 #+begin_example
 ### nodes.list · OK
@@ -145,14 +201,7 @@ If a group is too large, the report can show a sample ID with the number of IDs 
 - `IDLE` (9999): `gpu[0000-0036,0038-9999]` · cpus: 64
 #+end_example
 
-One offline SBCL run with the ~sample-nodes~ fixture, excluding fixture creation and transport. Each cell gives UTF-8 bytes, elapsed milliseconds and approximate incremental peak Lisp heap in MB during rendering. The S-expression measurement includes printing. JSON measures the returned string before the CLI newline.
-
-| Fixture                 | S-expression               | Raw JSON                    | Markdown                  |
-|-------------------------+----------------------------+-----------------------------+---------------------------|
-| One drain               | 750,089 B / 9 ms / 8.9 MB  | 580,012 B / 19 ms / 17.1 MB | 186 B / 67 ms / 39.5 MB   |
-| 10,000 distinct reasons | 818,968 B / 10 ms / 9.2 MB | 648,891 B / 19 ms / 17.3 MB | 4,076 B / 86 ms / 54.4 MB |
-
-With distinct reasons the report showed 72 groups and explicitly counted 9,928 omitted. Grouping costs more local time and memory in exchange for much less text.
+If a group exceeds the byte limit, the report may show a sample ID and the number omitted. For a narrower query, try ~sh ./slurm --human-readable nodes list --args '{"partition":"gpu"}'~. For a completed write, render the saved snapshot with a larger budget instead of repeating the write.
 
 *** Native mode
 
@@ -160,25 +209,7 @@ The primary result may be a model, a vector, or a string-keyed hash table. Batch
 
 The second value is a vector of successful request observations with Unix-second ~timestamp~, HTTP ~status~, and Slurm ~warnings~ when available. Failed subrequests retain their typed conditions in the result; Slurm API errors carry the server's errors and warnings. Composites are not atomic, and failed writes are not retried automatically. Raw model fields retain their native units and Slurm's set/unlimited markers.
 
-** Command line
-
-Use SBCL with the same ASDF dependencies as the library. After ~qlot install~, the launcher uses the checkout's ~.qlot/setup.lisp~ instead of your SBCL user init. From the repository root:
-
-#+begin_src sh
-sh ./slurm --help
-sh ./slurm operations list --class read
-sh ./slurm --raw jobs get --args '{"ids":["1234_2"],"source":"combined"}'
-sh ./slurm --human-readable nodes list
-sh ./slurm --human-readable --max-bytes 2048 system health --args '{"format":"gateway-compact"}'
-#+end_src
-
-For requests, set ~SLURM_BASE_URL~ to the REST base URL (optionally including a gateway prefix, but no route or version). Set ~SLURM_AUTH~ to ~gateway-mtls~ (default), ~direct-jwt~, or ~none~. For mTLS set ~SLURM_CERT_FILE~ and ~SLURM_KEY_FILE~. For direct JWT supply ~SLURM_JWT~ in the environment. ~SLURM_JWT_SCHEME~ is ~slurm~ (default) or ~bearer~. ~SLURM_USER~ is optional for the ~slurm~ scheme. For either HTTPS profile, use ~SLURM_CA_FILE~ to override the default trust store. The library also accepts a JWT provider function and explicit trusted loopback HTTP for direct JWT.
-
-Omit ~--args~ for operations with no arguments. Otherwise supply one JSON object using the keys from ~operations list~. Put ~--allow-admin~ before the domain to confirm an administrative operation, for example ~sh ./slurm --allow-admin system reconfigure~. This flag does not grant Slurm privileges, and destructive operations that select targets still require explicit scope. Ordinary job cancellation resolves criteria before writing and caps the selection at 20 jobs.
-
-Read one S-expression on stdout by default. Put ~--raw~ (JSON) or ~--human-readable~ (Markdown) before the domain, including for ~operations list~. The raw JSON value is wrapped as ~{"result": ..., "observations": [...]}~ when observations are available. Diagnostics go to stderr. Exit status: ~0~ success, ~1~ operation failure, ~2~ invalid command, argument or session configuration, ~3~ partial failure. A successful health query can report a service as down. Check the returned states as well as the exit status.
-
-** v0.0.44 limits
+* Slurm REST v0.0.44 limits
 
 - ~nodes.force_power_down~, ~wckeys.update~, and ~associations.effective-limits~ signal ~unsupported-operation~ before transport. The pinned API lacks a forced transition, a documented safe update, and sufficient effective-limit provenance, respectively. Use ~associations.limits~ to inspect configured limits. Partition mutations, job requeue, and other later-version features are not implemented.
 - ~system.capabilities~ reports metadata and the routes advertised by the server's [[https://slurm.schedmd.com/rest_clients.html][OpenAPI discovery document]]. Advertisement is not evidence of authorization. A gateway can block discovery independently of the Slurm routes. Select ~gateway-compact~ explicitly for pings through a gateway that returns a top-level ~responding~ field instead of native ~pings~.
@@ -187,9 +218,9 @@ Read one S-expression on stdout by default. Put ~--raw~ (JSON) or ~--human-reada
 
 * Autolith Lode
 
-The ~slurm~ Lode and CLI share the wrapper registry, JSON argument decoder and session construction. The 15 tools cover 165 operations (105 read, 27 write, 33 admin), subject to the v0.0.44 limits above.
+Install the ~slurm~ Lode to query and manage Slurm from Autolith conversations. It provides 15 tools with the same operations and JSON arguments as the CLI.
 
-See [[file:slurm.asd][slurm.asd]] for the minimum supported Autolith version. Choose one declaration below for your global Autolith ~init.lisp~, replacing any existing ~slurm~ declaration.
+Use Autolith 0.79.0 or later (see [[file:slurm.asd][slurm.asd]]). Add one of the following declarations to your global ~init.lisp~, replacing any existing ~slurm~ declaration. On Linux, look in ~$XDG_CONFIG_HOME/autolith/~ or, if unset, ~$HOME/.config/autolith/~.
 
 ** Install from GitHub
 
@@ -213,13 +244,14 @@ Replace ~/path/to/cl-slurm-rest/~ with the absolute path to the checkout directo
 #+end_src
 
 ** Verify the installation
-Restart Autolith. If you previously disabled the Lode, run ~(lode.install :system "slurm")~ to enable it again. Enter ~(slurm-status)~ to check the configuration offline. To disable the Lode across restarts, run ~(lode.deactivate :system "slurm")~.
+
+Restart Autolith and enter ~(slurm-status)~ to inspect the available profiles without contacting Slurm. If you previously disabled the Lode, run ~(lode.install :system "slurm")~ to enable it again. To disable it across restarts, run ~(lode.deactivate :system "slurm")~.
 
 ** Configure connections
 
 If your site uses an mTLS gateway and you don't have a client certificate yet, start with “Enroll a new gateway client” below.
 
-Optionally put one data-only property list in ~slurm.sexp~ beside your global ~init.lisp~ (normally ~$XDG_CONFIG_HOME/autolith/~ or ~$HOME/.config/autolith/~ on Linux). For example:
+If you already set the CLI environment variables before starting Autolith, use the ~environment~ profile without a settings file. To name connections or switch between clusters, create ~slurm.sexp~ beside ~init.lisp~. Put one property list in it. In this example, ~east~ is the default connection:
 
 #+begin_src lisp
 (:mode :read :profile :east :output :human-readable :max-bytes 4096
@@ -230,12 +262,14 @@ Optionally put one data-only property list in ~slurm.sexp~ beside your global ~i
   (:west :base-url "https://west.example" :auth :direct-jwt :jwt-scheme :slurm)))
 #+end_src
 
-Supply ~:profile~ and ~:profiles~ together. Choose a unique keyword for each connection and name one as the default. Reserve ~:environment~ and ~:reset~. Omit both settings or the entire file to use the CLI environment as the sole profile, ~environment~. Supply complete named connections, including a base URL without a Slurm route or API version.
+Supply ~:profile~ and ~:profiles~ together. Give each connection a unique keyword other than ~:environment~ or ~:reset~. Include the base URL without a Slurm route or API version.
 
 - For ~:gateway-mtls~ (default), supply HTTPS and both PEM file paths. For HTTPS, optionally specify ~:ca-file~ to override system trust.
 - For ~:direct-jwt~, set ~SLURM_JWT~ in Autolith's environment. The client reads it per request. Use ~:jwt-scheme :slurm~ with optional ~:user-name~, or ~:jwt-scheme :bearer~. Use HTTPS or explicitly allow a trusted literal loopback HTTP tunnel with ~:allow-loopback-http t~.
 - Select ~:auth :none~ explicitly for an endpoint that needs no client credentials. Keep tokens and private key contents out of settings and tool calls.
 - Set positive ~:connect-timeout~ and ~:read-timeout~ values in seconds (defaults 10 and 30). Use ~:ping-format :gateway-compact~ for a top-level ~responding~ field or ~:native~ (default) for native Slurm replies. This applies to ~system.ping~, ~health~, ~version~ and ~capabilities~ when you omit ~format~.
+
+After editing the file, enter ~(slurm-reload)~ and check ~(slurm-status)~. To verify live access, ask Autolith to ping the Slurm controller.
 
 ** Enroll a new gateway client
 
@@ -324,11 +358,11 @@ Restart Autolith and check the selected profile with ~(slurm-status)~. This is a
 | ~(slurm-profile)~ | Inspect the target. Select it with ~(slurm-profile :east)~. |
 | ~(slurm-reload)~ | Validate and replace settings for all conversations. On failure, keep the last valid settings. |
 
-Use ~:reset~ with either selector to follow the configured default. Reselect a removed profile before executing. Overrides are local to the conversation and last until reset, Lode deactivation or restart. Each request includes a short line such as ~Slurm: profile=east mode=read (inspection)~ when Slurm is available.
+Use ~(slurm-profile :reset)~ or ~(slurm-mode :reset)~ to return to the configured default. Overrides apply to the current conversation until reset, Lode deactivation or restart. If you remove the selected profile, choose another before making a request.
 
 Mode describes intent. Choose ~:read~ (default) for inspection, ~:write~ for routine changes and ~:admin~ for administration. All operation classes are available in every mode. Check consent separately. Access depends on the authenticated user's gateway and Slurm permissions. The ~--allow-admin~ confirmation is CLI-only.
 
-For delegation, read or set the same values from Lisp using conversation IDs. At the child's first request, it inherits a snapshot of the parent's effective settings, except for explicit child overrides. Later changes are independent. Deleted child entries are reclaimed at the next child admission.
+A child conversation inherits the parent's profile and mode on its first request unless you set overrides. Later changes apply independently. To inspect or override these settings from Lisp, supply the conversation IDs:
 
 #+begin_src lisp
 (slurm-lode:conversation-settings parent-id)  ; e.g. (:mode :admin :profile :east)
@@ -351,8 +385,11 @@ Use ~help=true~ to inspect a signature, defaults and choices offline. For execut
 
 Default output is ~human-readable~ Markdown (4096 UTF-8 bytes). Set ~max-bytes~ to at least 512 for Markdown only. For full JSON use ~raw~. For a versioned snapshot suitable for offline ~slurm-wrapper:render-result~, use ~sexp~. When Autolith shortens results over 8,000 characters, read the complete document at the supplied ~context:~ URI.
 
-Check execution status and individual outcomes even when tool delivery succeeds. On a rendering failure, check the reported execution status. Never repeat a mutation to recover output or resolve uncertainty.
-* Operations and models
+Check the operation status and individual outcomes even if you received a response. If formatting fails, check whether the operation succeeded before deciding what to do next. Never repeat a write just to recover its output.
+
+* Generated REST client reference
+
+The generated client covers all 66 operations and 166 named schemas in [[file:openapi.json][openapi.json]].
 
 One exported function corresponds to each ~operationId~, with hyphens in place of underscores. See [[file:api.lisp][api.lisp]] for the generated index. Each function takes a client, positional path arguments, and endpoint-specific query keywords. Query keyword names normalize underscores, spaces, and slashes to hyphens. On the wire, both the names and the values are encoded using their original spelling and case.
 
@@ -372,14 +409,20 @@ Handle ~slurm:transport-error~ for connection failures, ~slurm:http-error~ for u
 
 For tests or a different HTTP implementation, supply ~:transport~ to ~make-client~. It takes ~(method url headers json-text-or-nil connect-timeout read-timeout response-mode)~ and returns body, integer status, and response headers as multiple values.
 
-* Test and regenerate
+* Tests and client generation
+
+From the checkout root, start ~qlot exec sbcl~. Run these offline tests:
 
 #+begin_src lisp
 (asdf:test-system "cl-slurm-rest")
 (asdf:test-system "cl-slurm-rest/workflows")
 (asdf:test-system "cl-slurm-rest/wrapper")
 (asdf:test-system "cl-slurm-rest/wrapper/cli")
+#+end_src
 
+To regenerate the client from ~openapi.json~, run the following separately. This overwrites ~api.lisp~.
+
+#+begin_src lisp
 (asdf:load-system "cl-slurm-rest/generator")
 (let ((source (with-output-to-string (stream)
                 (cl-slurm-rest/generator:generate-client :stream stream))))
@@ -397,8 +440,14 @@ For the Lode integration suite, use a disposable Autolith session with the Lode 
 (asdf:test-system "slurm-lode-tests")
 #+end_src
 
-The suite checks generated bindings, request context, delegation, profile routing, reload and output handling with injected transports.
+The [[file:lode/contract-tests.lisp][operation contract tests]] exercise all 165 wrapper operations through the 15 tools using simulated responses. To check site permissions and scheduler behavior, use a test cluster.
 
-The [[file:lode/contract-tests.lisp][operation contract tests]] cover all 165 operations through the 15 public tool handlers. They check HTTP methods, paths, query names, nested request fields and mutation counts against the pinned API and operation class. The fixtures cover 61 of 66 method/path pairs. The five unused routes are alternatives to individual node and reservation writes, per-job accounting corrections, single association deletes and the plural association read route.
+* Project status
 
-The offline checks cover request construction, simulated responses and rejection of the three unsupported operations listed under “v0.0.44 limits”. Scheduler behavior and cluster permissions depend on the installation.
+The code was AI-generated and has had limited review. Test against your site's configuration before using it for job management or administration.
+
+* License
+
+This project is licensed under the GNU General Public License, version 2 or (at your option) any later version (GPL-2.0-or-later). See [[file:LICENSE][LICENSE]].
+
+As a special exception, you may link this project's code with OpenSSL and distribute the resulting combinations. You must comply with the GNU GPL for all code in the combination other than OpenSSL. If you modify this project, you may extend this exception to your changes, but you are not required to do so.
