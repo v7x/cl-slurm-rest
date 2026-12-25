@@ -205,6 +205,8 @@ Restart Autolith. If you previously disabled the Lode, run ~(lode.install :syste
 
 ** Configure connections
 
+If your site uses an mTLS gateway and you don't have a client certificate yet, start with [[*Enroll a new gateway client][Enroll a new gateway client]].
+
 Optionally put one data-only property list in ~slurm.sexp~ beside your global ~init.lisp~ (normally ~$XDG_CONFIG_HOME/autolith/~ or ~$HOME/.config/autolith/~ on Linux). For example:
 
 #+begin_src lisp
@@ -222,6 +224,84 @@ Supply ~:profile~ and ~:profiles~ together. Choose a unique keyword for each con
 - For ~:direct-jwt~, set ~SLURM_JWT~ in Autolith's environment. The client reads it per request. Use ~:jwt-scheme :slurm~ with optional ~:user-name~, or ~:jwt-scheme :bearer~. Use HTTPS or explicitly allow a trusted literal loopback HTTP tunnel with ~:allow-loopback-http t~.
 - Select ~:auth :none~ explicitly for an endpoint that needs no client credentials. Keep tokens and private key contents out of settings and tool calls.
 - Set positive ~:connect-timeout~ and ~:read-timeout~ values in seconds (defaults 10 and 30). Use ~:ping-format :gateway-compact~ for a top-level ~responding~ field or ~:native~ (default) for native Slurm replies. This applies to ~system.ping~, ~health~, ~version~ and ~capabilities~ when you omit ~format~.
+
+** Enroll a new gateway client
+
+Use this procedure for an existing HTTPS gateway that accepts client certificates and handles Slurm JWTs on the server. For direct JWT access, see [[*Configure connections][Configure connections]] instead.
+
+*** 1. Ask the cluster operator for the enrollment details
+
+Get the gateway base URL, network requirements (for example, a VPN), a unique client ID for this host, and the site's certificate request procedure. Confirm which Slurm account and API operations you'll be allowed to use. Ask for the CA certificate or its SHA256 file checksum over a trusted channel.
+
+If your site provides an enrollment helper, use it for key generation and certificate installation. Otherwise, the following Linux example assumes the operator accepts a P-256 certificate signing request (CSR) with the client ID as its common name. You'll need Bash, OpenSSL and curl with PEM client certificate support.
+
+*** 2. Generate a key on the new host
+
+Run as the user who runs Autolith. Replace ~workstation-2~ with the assigned ID. Use the same shell for the following steps. If the client directory already exists, stop and check for an existing enrollment before proceeding.
+
+#+begin_src bash
+id=workstation-2
+d="$HOME/.config/slurm-rest/$id"
+(
+  set -e
+  umask 077
+  mkdir -p "$HOME/.config/slurm-rest"
+  mkdir "$d"
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$d/client.key"
+  chmod 400 "$d/client.key"
+  openssl req -new -key "$d/client.key" -subj "/CN=$id" -out "$d/$id.csr"
+  sha256sum "$d/$id.csr"
+)
+#+end_src
+
+Send only the ~.csr~ file to the operator. Keep ~client.key~ on this host. If the gateway checks source addresses, include the address it will see, such as the host's Tailscale IP.
+
+*** 3. Have the operator enroll the identity
+
+The operator verifies the request, issues a TLS client certificate with the identity required by the gateway, and maps that identity to the approved Slurm user. The operator also authorizes the source address and routes where required. A signed certificate alone may not grant access to jobs or accounting data.
+
+Save the returned PEM client certificate as ~$d/client.crt~ and the trusted CA certificate as ~$d/ca.crt~. This example assumes one CA directly signs the client certificate and is also trusted for the gateway server. For separate CAs or intermediate certificates, use your site's chain and trust instructions.
+
+#+begin_src bash
+sha256sum "$d/ca.crt"
+#+end_src
+
+Compare the result with the operator's trusted SHA256 checksum of the PEM file before proceeding. A certificate fingerprint is a different value. Check the chain, expiry and key match:
+
+#+begin_src bash
+openssl verify -purpose sslclient -trusted "$d/ca.crt" "$d/client.crt"
+openssl x509 -in "$d/client.crt" -noout -enddate
+cmp <(openssl x509 -in "$d/client.crt" -pubkey -noout) \
+    <(openssl pkey -in "$d/client.key" -pubout) && echo 'Key matches'
+#+end_src
+
+Expect ~OK~ and ~Key matches~. Arrange renewal before the expiry date. Server-side JWT renewal does not renew the client certificate.
+
+*** 4. Test the gateway before starting Autolith
+
+Replace the example URL with the gateway base URL, including any port or prefix. Use the DNS name on the server certificate. For a gateway with a direct network path and the Slurm v0.0.44 ping route:
+
+#+begin_src bash
+base=https://gateway.example:8443
+curl -q --http1.1 --noproxy '*' --max-time 30 -sS -i \
+  --cacert "$d/ca.crt" --cert "$d/client.crt" --key "$d/client.key" \
+  "$base/slurm/v0.0.44/ping/"
+#+end_src
+
+- Connection failure: check DNS, VPN access and the gateway port.
+- TLS failure: check the server name, CA, certificate expiry and key match. Keep certificate verification enabled.
+- HTTP 403: ask the operator to check the client identity, source address and route permissions. A successful ping only confirms access to that route.
+- HTTP 200: check the response body. For ~{"responding":true}~, use ~:ping-format :gateway-compact~. For native ~pings~ responses, use ~:ping-format :native~.
+
+*** 5. Connect the Lode
+
+In [[*Configure connections][slurm.sexp]], use ~:auth :gateway-mtls~, the same base URL without the ping route, and the absolute paths below for ~:ca-file~, ~:certificate-file~ and ~:key-file~, respectively:
+
+#+begin_src bash
+printf '%s\n' "$d/ca.crt" "$d/client.crt" "$d/client.key"
+#+end_src
+
+Restart Autolith and check the selected profile with ~(slurm-status)~. This is an offline check. Ask Autolith to ping the Slurm controller to verify the live connection.
 
 ** Conversation commands and delegation
 
