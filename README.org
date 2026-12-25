@@ -1,10 +1,16 @@
 #+title: cl-slurm-rest
 
-Use ~cl-slurm-rest~ to inspect a Slurm cluster, submit and manage jobs, and query accounting data over HTTP. You need access to a ~slurmrestd~ server or gateway that exposes Slurm REST API ~v0.0.44~.
+~cl-slurm-rest~ is a Common Lisp client for Slurm, the workload manager used by [[https://github.com/clustervision/trinityX][TrinityX]]. Use it to inspect a cluster, submit and manage jobs, and query accounting data over HTTP.
 
 - *Command line:* Install the standalone client below to run queries from a shell or script.
 - *Common Lisp:* Use the wrapper for tasks such as listing jobs, or call individual REST endpoints through the generated client.
 - *Autolith:* Skip the standalone setup and follow “Autolith Lode” to install from GitHub or a local checkout.
+
+* A note on Slurm REST API version support
+
+We target Slurm REST API ~v0.0.44~ because that’s the version TrinityX uses. You can also use this client on other clusters if your ~slurmrestd~ server or gateway exposes that API version.
+
+The client’s endpoints and data models are generated from the [[file:openapi.json][OpenAPI specification]] for ~v0.0.44~. Other API versions may require regenerating the client and updating the wrapper. If you do so, please open a pull request! We intend to support v0.0.44 and above.
 
 * Install the standalone client
 
