@@ -7,7 +7,7 @@
   (check-type id (and string (not (string 0))))
   ;; Accept the display form of a channel ID as well as the stored one.
   (if (and (= 8 (length id)) (char= #\- (char id 1)))
-      (host :conversation-identifier-normalize id)
+      (autolith::conversation-identifier-normalize id)
       id))
 
 (defun effective-settings (overrides config)
@@ -15,11 +15,10 @@
         :profile (or (getf overrides :profile) (slurm-wrapper:settings-profile config))))
 
 (defun forget-removed-children ()
-  ;; Autolith 0.78 has no child-removal callback. Reap deleted channels when
-  ;; admitting a new child, rather than scanning storage on every model call.
+  ;; Check storage on child admission rather than on every model call.
   (maphash (lambda (id entry)
              (let ((path (getf entry :path)))
-               (when (and path (not (host :conversation-storage-occupied-p path)))
+               (when (and path (not (autolith::conversation-storage-occupied-p path)))
                  (remhash id *overrides*))))
            *overrides*))
 
@@ -64,18 +63,20 @@ one-time snapshot of the parent's intent, respecting prior child overrides."
             (ecase mode (:read "inspection") (:write "routine changes") (:admin "administration")))))
 
 (defun slurm-context (request)
-  (let* ((conversation (host :request-context-conversation request))
-         (intent (conversation-settings (host :conversation-identifier conversation)
-                                        :parent-id (host :conversation-parent-identifier conversation)
-                                        :pathname (host :conversation-pathname conversation))))
-    (when (find "slurm" (host :request-context-tool-namespaces request)
-                :test #'equal :key (lambda (ns) (host :json-get ns "name")))
-      (host :make-context-contribution :identifier "slurm" :lifetime :next-request
-            :instruction (intent-line intent (settings))))))
+  (let* ((conversation (autolith:request-context-conversation request))
+         (intent (conversation-settings
+                  (autolith::conversation-identifier conversation)
+                  :parent-id (autolith::conversation-parent-identifier conversation)
+                  :pathname (autolith::conversation-pathname conversation))))
+    (when (find "slurm" (autolith:request-context-tool-namespaces request)
+                :test #'equal :key (lambda (ns) (autolith::json-get ns "name")))
+      (autolith:make-context-contribution
+       :identifier "slurm" :lifetime :next-request
+       :instruction (intent-line intent (settings))))))
 
 (defun command-handler (key application &optional (value nil supplied-p))
   (when (eq key :reload) (reload-settings))
-  (let* ((id (host :conversation-identifier (host :application-conversation application)))
+  (let* ((id (autolith::conversation-identifier (autolith::application-conversation application)))
          (config (settings))
          (intent (if supplied-p (set-conversation-settings id key value) (conversation-settings id)))
          (line (intent-line intent config)))
@@ -84,7 +85,7 @@ one-time snapshot of the parent's intent, respecting prior child overrides."
                          line (slurm-wrapper:settings-profile config) (slurm-wrapper:settings-mode config)
                          (slurm-wrapper:settings-output config) (slurm-wrapper:settings-max-bytes config)
                          (slurm-wrapper:settings-profile-names config))))
-    (host :application-present-document application (host :document-line line))
+    (autolith::application-present-document application (autolith::document-line line))
     (values :continue (if (member key '(:mode :profile)) (getf intent key) intent))))
 
 (defparameter *commands*
@@ -94,21 +95,21 @@ one-time snapshot of the parent's intent, respecting prior child overrides."
     (slurm-reload :reload "Reload slurm.sexp and show Slurm status")))
 
 (defun install-commands ()
-  (let ((source (host :lode-registration-source "slurm")))
+  (let ((source (autolith::lode-registration-source "slurm")))
     (loop for (symbol key description hint) in *commands* do
       (let ((action key))
-        (host :register-application-command
-              (host :application-command-create
-                    :definition-name symbol :name (string-downcase symbol)
-                    :argument hint :description description :tip description
-                    :busy-behavior :execute :terminal-behavior :shared
-                    :lambda-list (when hint '(&optional value))
-                    :handler (lambda (app &rest args) (apply #'command-handler action app args)))
-              :source source)))
-    (host :register-context-contributor "slurm" 'slurm-context :source source)))
+        (autolith:register-application-command
+         (autolith:application-command-create
+          :definition-name symbol :name (string-downcase symbol)
+          :argument hint :description description :tip description
+          :busy-behavior :execute :terminal-behavior :shared
+          :lambda-list (when hint '(&optional value))
+          :handler (lambda (app &rest args) (apply #'command-handler action app args)))
+         :source source)))
+    (autolith:register-context-contributor "slurm" 'slurm-context :source source)))
 
 (defun uninstall-commands ()
-  (let ((source (host :lode-registration-source "slurm")))
-    (host :context--remove-registration-source source)
-    (host :application-command--remove-registration-source source))
+  (let ((source (autolith::lode-registration-source "slurm")))
+    (autolith::context--remove-registration-source source)
+    (autolith::application-command--remove-registration-source source))
   (sb-thread:with-mutex (*overrides-lock*) (clrhash *overrides*)))

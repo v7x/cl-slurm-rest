@@ -18,9 +18,9 @@ This client was built based on the OpenAPI-generated spec that comes from slurmr
 
 * Load and use
 
-For the [[*Autolith Lode][Autolith Lode]], use the local checkout instructions below. For the standalone client, the runtime requirements in [[file:cl-slurm-rest.asd][cl-slurm-rest.asd]] are Dexador, CL+SSL, QURI, YASON, Alexandria, Babel and Flexi Streams. The tests also use USOCKET.
+For the [[*Autolith Lode][Autolith Lode]], follow the [[*Install from GitHub][GitHub installation instructions]]. For the standalone client, the runtime requirements in [[file:cl-slurm-rest.asd][cl-slurm-rest.asd]] are Dexador, CL+SSL, QURI, YASON, Alexandria, Babel and Flexi Streams. The tests also use USOCKET.
 
-To match Autolith 0.78.0, install [[https://github.com/fukamachi/qlot][Qlot]] and run these commands from the checkout:
+To use the pinned standalone dependencies, install [[https://github.com/fukamachi/qlot][Qlot]] and run these commands from the checkout:
 
 #+begin_src sh
 qlot install
@@ -187,31 +187,21 @@ Read one S-expression on stdout by default. Put ~--raw~ (JSON) or ~--human-reada
 
 * Autolith Lode
 
-Use the ~slurm~ Lode with Autolith 0.78.0. The CLI and Lode share the wrapper registry, JSON argument decoder and session construction. The 15 tools cover 165 operations (105 read, 27 write, 33 admin), subject to the v0.0.44 limits above.
+The ~slurm~ Lode and CLI share the wrapper registry, JSON argument decoder and session construction. The 15 tools cover 165 operations (105 read, 27 write, 33 admin), subject to the v0.0.44 limits above.
 
 ** Install from GitHub
 
-Autolith 0.78.0 requires ~cl-slurm-rest.asd~ to be discoverable before Lode verification. Clone this project into Quicklisp's local projects directory so Autolith can find ~cl-slurm-rest/wrapper~ and include its dependencies in the verification worker:
-
-#+begin_src sh
-git clone https://github.com/v7x/cl-slurm-rest.git "$HOME/quicklisp/local-projects/cl-slurm-rest"
-#+end_src
-
-Autolith also searches =~/common-lisp/=. It supplies the pinned libraries from its own installation and skips hidden directories such as ~.qlot/~. You only need the checkout for the Lode.
-
-In your global Autolith ~init.lisp~, declare that same checkout as the Lode source. Replace any existing ~slurm~ declaration:
+See [[file:slurm.asd][slurm.asd]] for the minimum supported Autolith version.
+Add this declaration to your global Autolith ~init.lisp~ to use the ~master~ branch. Replace any existing ~slurm~ declaration:
 
 #+begin_src lisp
 (in-package :autolith)
 (declare-lode :system "slurm"
-              :source (list :file
-                            (namestring (merge-pathnames "quicklisp/local-projects/cl-slurm-rest/"
-                                                        (user-homedir-pathname)))))
+              :source '(:git "https://github.com/v7x/cl-slurm-rest.git"
+                        :ref (:branch "master")))
 #+end_src
 
-Update this checkout with Git. With a ~:git~ declaration alone, verification on 0.78.0 can report a missing Dexador even when it is installed.
-
-Restart Autolith and enter ~(slurm-status)~ to check the configuration offline. For a previously disabled installation, call ~lode.activate~ with ~system~ set to ~slurm~. Use ~lode.deactivate~ to disable it across restarts.
+Restart Autolith. If you previously disabled the Lode, run ~(lode.install :system "slurm")~ to enable it again. Enter ~(slurm-status)~ to check the configuration offline. To disable the Lode across restarts, run ~(lode.deactivate :system "slurm")~.
 
 ** Configure connections
 
@@ -246,7 +236,7 @@ Use ~:reset~ with either selector to follow the configured default. Reselect a r
 
 Mode describes intent. Choose ~:read~ (default) for inspection, ~:write~ for routine changes and ~:admin~ for administration. All operation classes are available in every mode. Check consent separately. Access depends on the authenticated user's gateway and Slurm permissions. The ~--allow-admin~ confirmation is CLI-only.
 
-For delegation, read or set the same values from Lisp using conversation IDs. At the child's first request, it inherits a snapshot of the parent's effective settings, except for explicit child overrides. Later changes are independent. Autolith 0.78.0 has no child-removal hook, so deleted child entries are reclaimed at the next child admission.
+For delegation, read or set the same values from Lisp using conversation IDs. At the child's first request, it inherits a snapshot of the parent's effective settings, except for explicit child overrides. Later changes are independent. Deleted child entries are reclaimed at the next child admission.
 
 #+begin_src lisp
 (slurm-lode:conversation-settings parent-id)  ; e.g. (:mode :admin :profile :east)
@@ -265,7 +255,7 @@ slurm.system {"operation":"health","profile":"east","output":"sexp"}
 slurm.nodes  {"operation":"list","profile":"west","max-bytes":2048}
 #+end_example
 
-Use ~help=true~ to inspect a signature, defaults and choices offline. For execution, pass the profile name from context explicitly, including ~environment~ when applicable. Autolith 0.78.0 passes only the arguments to the handler, without a conversation ID. Supply ~args~ as a JSON object encoded in a string (default ~{}~). Use the exact keys in help. Lisp-only arguments such as ~controller-sessions~ require the library API.
+Use ~help=true~ to inspect a signature, defaults and choices offline. For execution, pass the profile name from context explicitly, including ~environment~ when applicable. Supply ~args~ as a JSON object encoded in a string (default ~{}~). Use the exact keys in help. Lisp-only arguments such as ~controller-sessions~ require the library API.
 
 Default output is ~human-readable~ Markdown (4096 UTF-8 bytes). Set ~max-bytes~ to at least 512 for Markdown only. For full JSON use ~raw~. For a versioned snapshot suitable for offline ~slurm-wrapper:render-result~, use ~sexp~. When Autolith shortens results over 8,000 characters, read the complete document at the supplied ~context:~ URI.
 
@@ -308,14 +298,14 @@ For tests or a different HTTP implementation, supply ~:transport~ to ~make-clien
 
 The client tests compare the generated definitions with the checked-in API and exercise all routes. The session tests cover authentication profiles and use OpenSSL 3.5+, curl, and threaded SBCL for a TLS 1.3 loopback fixture with disposable certificates. The wrapper and CLI tests use injected transports; they do not contact a cluster.
 
-For the separate Lode integration suite, use a disposable Autolith 0.78.0 session with the Lode active. Register the test ASD and run the suite in that Lisp image:
+For the Lode integration suite, use a disposable Autolith session with the Lode active. Register the test ASD and run the suite in that Lisp image:
 
 #+begin_src lisp
 (asdf:load-asd (asdf:system-relative-pathname "slurm" "slurm-lode-tests.asd"))
 (asdf:test-system "slurm-lode-tests")
 #+end_src
 
-The suite checks generated bindings, request context, delegation, profile routing, reload and output handling with injected transports. The Lode manifest is separate because Autolith 0.78.0 preflight accepts only a single restricted system definition.
+The suite checks generated bindings, request context, delegation, profile routing, reload and output handling with injected transports.
 
 The [[file:lode/contract-tests.lisp][operation contract tests]] cover all 165 operations through the 15 public tool handlers. They check HTTP methods, paths, query names, nested request fields and mutation counts against the pinned API and operation class. The fixtures cover 61 of 66 method/path pairs. The five unused routes are alternatives to individual node and reservation writes, per-job accounting corrections, single association deletes and the plural association read route.
 

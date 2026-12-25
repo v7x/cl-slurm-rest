@@ -2,18 +2,18 @@
 
 (defun test-slurm-context ()
   ;; Exercise the host's actual request and contribution types offline.
-  (let ((conversation (make-instance (find-symbol "CONVERSATION" :autolith)
+  (let ((conversation (make-instance 'autolith::conversation
                                      :identifier "child" :parent-identifier "parent"
                                      :pathname (merge-pathnames "removed-child.sexp" (uiop:temporary-directory)))))
     (flet ((context (name)
              (slurm-context
-              (make-instance (find-symbol "REQUEST-CONTEXT" :autolith)
+              (make-instance 'autolith::request-context
                              :conversation conversation
-                             :tool-namespaces (vector (host :json-object "name" name))))))
+                             :tool-namespaces (vector (autolith::json-object "name" name))))))
       (conversation-settings "child" :parent-id "parent")
       (assert (null (context "other")))
       (set-conversation-settings "parent" :mode :reset :profile :reset)
-      (let ((text (host :context-contribution-instruction (context "slurm"))))
+      (let ((text (autolith::context-contribution-instruction (context "slurm"))))
         (assert (search "profile=west" text))
         (assert (search "mode=admin" text))
         (assert (not (search "example.org" text))))
@@ -49,8 +49,7 @@
         (assert (handler-case (progn (apply #'set-conversation-settings "parent" invalid) nil)
                   (slurm-wrapper:invalid-argument () t))))
       (assert (equal '(:mode :admin :profile :west) (conversation-settings "parent")))
-      (when (and (find-package :autolith) (find-class (find-symbol "REQUEST-CONTEXT" :autolith) nil))
-        (test-slurm-context))
+      (test-slurm-context)
       (set-conversation-settings "parent" :profile :reset :mode :reset)
       (assert (equal '(:mode :read :profile :east) (conversation-settings "parent")))
       (assert (equal '(:mode :read :profile :west)
